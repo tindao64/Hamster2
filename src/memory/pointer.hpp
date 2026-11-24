@@ -8,7 +8,6 @@
 
 
 namespace Hamster {
-
     template <typename T>
     class Pointer {
     public:
@@ -40,7 +39,7 @@ namespace Hamster {
 
     template <typename T>
     class Pointer<T[]> {
-    public:
+        public:
 
         virtual ~Pointer() = default;
 
@@ -63,7 +62,9 @@ namespace Hamster {
             return access(idx);
         }
 
-        virtual T &access(std::size_t idx) = 0;
+        virtual T &access(std::size_t idx) {
+            return *get(idx);
+        }
 
         /**
          * Get a pointer to an element
@@ -73,5 +74,13 @@ namespace Hamster {
          * @return A pointer to the element
          */
         virtual Pointer<T> get(std::size_t idx) = 0;
+    };
+
+    template <typename T, std::size_t Size>
+    class Pointer<T[Size]> : public Pointer<T[]> {
+    public:
+        std::size_t size() const override final {
+            return Size;
+        }
     };
 }
