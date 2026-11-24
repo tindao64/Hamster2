@@ -31,6 +31,9 @@ namespace Hamster {
         inline T &operator*() const {
             return get();
         }
+        inline T *operator->() const {
+            return &get();
+        }
 
         virtual T &get() const = 0;
     };
@@ -56,10 +59,19 @@ namespace Hamster {
          * @param idx The index of the element to get
          * @return The element
          */
-        inline Pointer<T> operator[](std::size_t idx) {
+        inline T &operator[](std::size_t idx) {
             return access(idx);
         }
 
-        virtual Pointer<T> access(std::size_t) const = 0;
+        virtual T &access(std::size_t idx) = 0;
+
+        /**
+         * Get a pointer to an element
+         *
+         * Undefined if `idx >= size()`
+         * @param idx The index
+         * @return A pointer to the element
+         */
+        virtual Pointer<T> get(std::size_t idx) = 0;
     };
 }
