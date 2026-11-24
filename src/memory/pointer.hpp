@@ -75,12 +75,4 @@ namespace Hamster {
          */
         virtual Pointer<T> get(std::size_t idx) = 0;
     };
-
-    template <typename T, std::size_t Size>
-    class Pointer<T[Size]> : public Pointer<T[]> {
-    public:
-        std::size_t size() const override final {
-            return Size;
-        }
-    };
 }
