@@ -13,11 +13,11 @@ namespace Hamster {
 
         uint8_t perms;
 
-        explicit(false) Permissions(uint8_t perms)
+        explicit(false) constexpr Permissions(const uint8_t perms)
             : perms(perms) {
         }
 
-        inline bool check(const Permissions needed) const {
+        inline constexpr bool check(const Permissions needed) const {
             return (perms & needed.perms) == needed.perms;
         }
     };
