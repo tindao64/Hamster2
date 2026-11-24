@@ -17,6 +17,10 @@ namespace Hamster {
 
         ~NativePointer() override = default;
 
+        bool is_valid() const override {
+            return ptr != nullptr;
+        }
+
         T &get() const override {
             return *ptr;
         }
@@ -38,16 +42,30 @@ namespace Hamster {
             return length;
         }
 
-        T &access(std::size_t idx) override {
+        T &access(std::size_t idx) const override {
             return arr[idx];
         }
 
-        NativePointer<T> get(std::size_t idx) override {
+        NativePointer<T> get(std::size_t idx) const override {
             return &arr[idx];
         }
 
     private:
         T *arr;
         std::size_t length;
+    };
+
+
+    template <>
+    class NativePointer<const void> : public Pointer<const void> {
+    public:
+        NativePointer(void *data, std::size_t size)
+            : data(data), size(size) {
+        }
+
+
+    private:
+        void *data;
+        std::size_t size;
     };
 } // Hamster
