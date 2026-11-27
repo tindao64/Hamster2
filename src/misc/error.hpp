@@ -24,8 +24,8 @@ namespace Hamster {
     inline constexpr T error_val;
 
     template <typename T>
-    requires std::signed_integral<T>
-    inline constexpr T error_val<T> = -1;
+    requires std::is_integral_v<T>
+    inline constexpr T error_val<T> = static_cast<T>(-1);
 
     template <typename T>
     requires std::is_pointer_v<T>
@@ -40,6 +40,8 @@ namespace Hamster {
         inline static constexpr T error_val = ErrorVal;
 
         T data;
+
+        Expect() = default;
 
         explicit(false) Expect(const Error err)
             : data(ErrorVal) {
@@ -68,6 +70,6 @@ namespace Hamster {
     };
 
     template <auto ErrorVal>
-    struct [[nodiscard]] Expect<void, ErrorVal> : Expect<int> {
+    struct [[nodiscard]] Expect<void, ErrorVal> : Expect<int8_t> {
     };
 }
