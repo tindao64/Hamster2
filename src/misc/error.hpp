@@ -31,7 +31,11 @@ namespace Hamster {
     requires std::is_pointer_v<T>
     inline constexpr T error_val<T> = nullptr;
 
-    template <typename T, T ErrorVal = error_val<T>>
+    // placeholder
+    template <>
+    inline constexpr uint8_t error_val<void> = -1;
+
+    template <typename T = void, auto ErrorVal = error_val<T>>
     struct [[nodiscard]] Expect {
         inline static constexpr T error_val = ErrorVal;
 
@@ -49,5 +53,21 @@ namespace Hamster {
         explicit(false) constexpr operator T() {
             return data;
         }
+
+        bool is_error() {
+            return data == ErrorVal;
+        }
+
+        Error get_error() {
+            if (!is_error()) {
+                return Error::NONE;
+            }
+
+            return error;
+        }
+    };
+
+    template <auto ErrorVal>
+    struct [[nodiscard]] Expect<void, ErrorVal> : Expect<int> {
     };
 }
