@@ -4,7 +4,9 @@
 
 
 #pragma once
+#include <concepts>
 #include <cstdint>
+#include <type_traits>
 
 
 namespace Hamster {
@@ -13,4 +15,39 @@ namespace Hamster {
     };
 
     inline Error error = Error::NONE;
+
+
+    // a few more-readable returns that serve static analysis
+
+
+    template <typename T>
+    inline constexpr T error_val;
+
+    template <typename T>
+    requires std::signed_integral<T>
+    inline constexpr T error_val<T> = -1;
+
+    template <typename T>
+    requires std::is_pointer_v<T>
+    inline constexpr T error_val<T> = nullptr;
+
+    template <typename T, T ErrorVal = error_val<T>>
+    struct [[nodiscard]] Expect {
+        inline static constexpr T error_val = ErrorVal;
+
+        T data;
+
+        explicit(false) Expect(const Error err)
+            : data(ErrorVal) {
+            error = err;
+        }
+
+        explicit(false) constexpr Expect(T data)
+            : data(data) {
+        }
+
+        explicit(false) constexpr operator T() {
+            return data;
+        }
+    };
 }
