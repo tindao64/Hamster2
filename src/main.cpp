@@ -3,7 +3,7 @@
 
 #include "misc/error.hpp"
 
-#ifndef UNIT_TESTING
+#ifndef PIO_UNIT_TESTING
 
 void hamster_main() {
 }
