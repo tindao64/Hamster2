@@ -174,10 +174,12 @@ namespace Hamster {
 
     template <typename T = void, auto ErrorVal = error_val<T>>
     requires (!std::is_reference_v<T>)
-    struct [[nodiscard]] Expect {
-        static constexpr T error_val = ErrorVal;
-
+    class [[nodiscard]] Expect {
         T data;
+
+    public:
+
+        static constexpr T error_val = ErrorVal;
 
         /**
          * Construct an empty Expect, which has no value, but
@@ -217,8 +219,24 @@ namespace Hamster {
             return data;
         }
 
-        constexpr operator T &() && = delete;
-        constexpr operator const T &() const && = delete;
+        // let expect->thing work
+        constexpr T &operator->() & {
+            return data;
+        }
+
+        constexpr const T &operator->() const & {
+            return data;
+        }
+
+        explicit(false) constexpr operator T &() && = delete;
+        explicit(false) constexpr operator const T &() const && = delete;
+        constexpr T &operator->() && = delete;
+        constexpr const T &operator->() const && = delete;
+
+
+
+        // prevent bugs like `if (expect) {}`
+        explicit operator bool() const = delete;
 
         /**
          * Check if there is a held object
@@ -229,7 +247,7 @@ namespace Hamster {
          * Check `error == Error::NONE` to see if an error
          * actually occurred
          */
-        bool is_ok() {
+        [[nodiscard]] bool is_ok() const {
             return data != ErrorVal;
         }
     };

@@ -57,6 +57,15 @@ namespace {
         return {};
     }
 
+    struct Tester {
+        int a, b, sum;
+    };
+
+    Expect<Tester *> add(Tester *tester) {
+        tester->sum = tester->a + tester->b;
+        return tester;
+    }
+
 
     void test_div() {
         auto quo = div(10, 2);
@@ -101,6 +110,21 @@ namespace {
         TEST_ASSERT_EQUAL(Error::AGAIN, error);
         TEST_ASSERT_TRUE(do_something(false).is_ok());
     }
+
+    void test_struct() {
+        Tester tester;
+
+        tester.a = 1;
+        tester.b = 2;
+
+        Expect<Tester *> res = add(&tester);
+
+        TEST_ASSERT_TRUE(res.is_ok());
+        TEST_ASSERT_EQUAL(3, tester.sum);
+        TEST_ASSERT_EQUAL(1, res->a);
+        TEST_ASSERT_EQUAL(2, res->b);
+        TEST_ASSERT_EQUAL(3, res->sum);
+    }
 }
 
 void hamster_main() {
@@ -110,6 +134,7 @@ void hamster_main() {
     RUN_TEST(test_first_slash);
     RUN_TEST(test_double);
     RUN_TEST(test_something);
+    RUN_TEST(test_struct);
 
     UNITY_END();
 }
