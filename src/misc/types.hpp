@@ -5,9 +5,14 @@
 
 #pragma once
 
-#include <cstdint>
+#include <type_traits>
 
 namespace Hamster {
-    using size_t = uint32_t;
-    using ssize_t = int32_t;
+
+    // Strong typedef machinery
+
+    template <typename E>
+    constexpr auto enum_val(E e) {
+        return static_cast<std::underlying_type_t<E>>(e);
+    }
 }
