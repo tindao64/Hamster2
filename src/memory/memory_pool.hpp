@@ -18,7 +18,7 @@ namespace Hamster {
 
         struct Slot {
             union {
-                Expect<Offset> next_free_idx;
+                Expect<Offset> next_free_idx = 0;
                 T data;
             };
         };
@@ -72,7 +72,7 @@ namespace Hamster {
             return;
         }
 
-        assert(obj >= slots && obj < slots + NumSlots);
+        assert(static_cast<void *>(obj) >= slots && static_cast<void *>(obj) < slots + NumSlots);
 
         Slot &slot = *reinterpret_cast<Slot *>(obj);
 
@@ -90,10 +90,10 @@ namespace Hamster {
     template<typename T, Size NumSlots> requires std::is_trivial_v<T>
     void MemoryPool<T, NumSlots>::init_slots() {
         for (Offset i = 0; i < NumSlots - 1; ++i) {
-            slots[i].next_free = i + 1;
+            slots[i].next_free_idx = i + 1;
         }
 
-        slots[NumSlots - 1].next_free = {};
+        slots[NumSlots - 1].next_free_idx = {};
         first_free_index = 0;
     }
 }
