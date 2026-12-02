@@ -20,26 +20,18 @@ namespace Hamster {
 
     enum class VirtualAddress : uint32_t {};
 
-    enum class Offset : int32_t {};
-    using SSize = Offset;
+    using Offset = int32_t;
+    using Size = uint32_t;
 
     constexpr VirtualAddress operator+(const VirtualAddress addr, const Offset offset) {
-        return VirtualAddress{enum_val(addr) + enum_val(offset)};
+        return VirtualAddress{enum_val(addr) + offset};
     }
 
     constexpr VirtualAddress operator-(const VirtualAddress addr, const Offset offset) {
-        return VirtualAddress{enum_val(addr) - enum_val(offset)};
+        return VirtualAddress{enum_val(addr) - offset};
     }
 
     constexpr Offset operator-(const VirtualAddress lhs, const VirtualAddress rhs) {
         return Offset{static_cast<int32_t>(enum_val(lhs) - enum_val(rhs))};
-    }
-
-    constexpr Offset operator+(const Offset lhs, const Offset rhs) {
-        return Offset{enum_val(lhs) + enum_val(rhs)};
-    }
-
-    constexpr Offset operator-(const Offset lhs, const Offset rhs) {
-        return Offset{enum_val(lhs) - enum_val(rhs)};
     }
 }
