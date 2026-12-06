@@ -89,7 +89,7 @@ namespace Hamster {
 
     template<typename T, Size NumSlots> requires std::is_trivial_v<T>
     void MemoryPool<T, NumSlots>::init_slots() {
-        for (Size i = 0; i < NumSlots - 1; ++i) {
+        for (Index i = 0; i < NumSlots - 1; ++i) {
             slots[i].next_free_idx = i + 1;
         }
 
