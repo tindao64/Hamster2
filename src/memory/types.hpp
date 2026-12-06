@@ -10,10 +10,8 @@
 #include "misc/types.hpp"
 
 
-namespace Hamster {
-    // Page IDs, shifted by some number of bits
+namespace Hamster {    // Page ID, shifted by some number of bits
     // e.g. page at address 0x1000 would have ID 1
-    enum class PhysicalPageID : uint32_t {};
     enum class VirtualPageID : uint32_t {};
 
     // No physical address, since we want to be reasonably portable

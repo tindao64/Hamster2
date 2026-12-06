@@ -4,9 +4,8 @@
 
 
 #pragma once
-#include "misc/types.hpp"
+#include "types.hpp"
 
 namespace Hamster {
-
-    inline constexpr size_t PAGE_SIZE = 4096;
+    inline constexpr Size PAGE_SIZE = 4096;
 }

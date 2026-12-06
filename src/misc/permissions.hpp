@@ -20,7 +20,7 @@ namespace Hamster {
             : perms(perms & 7) {
         }
 
-        explicit(false) operator uint8_t() const {
+        explicit(false) constexpr operator uint8_t() const {
             return perms;
         }
 

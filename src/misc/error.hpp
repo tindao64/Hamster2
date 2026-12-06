@@ -172,7 +172,7 @@ namespace Hamster {
     template <>
     inline constexpr uint8_t error_val<void> = -1;
 
-    template <typename T = void, auto ErrorVal = error_val<T>>
+    template <typename T = void, decltype(error_val<T>) ErrorVal = error_val<T>>
     requires (!std::is_reference_v<T>)
     class [[nodiscard]] Expect {
         T data;
@@ -252,9 +252,11 @@ namespace Hamster {
         }
     };
 
-    template <auto ErrorVal>
-    struct [[nodiscard]] Expect<void, ErrorVal> : Expect<int8_t, -1> {
-        using Expect<int8_t, -1>::Expect;
+    template <uint8_t ErrorVal>
+    class [[nodiscard]] Expect<void, ErrorVal> : public Expect<int8_t> {
+    public:
+
+        using Expect<int8_t>::Expect;
 
         /**
          * For `Expect`s that don't hold any real object, we
