@@ -219,6 +219,14 @@ namespace Hamster {
             return data;
         }
 
+        [[nodiscard]] constexpr T &get() & {
+            return data;
+        }
+
+        [[nodiscard]] constexpr const T &get() const & {
+            return data;
+        }
+
         // let expect->thing work
         constexpr T &operator->() & {
             return data;
@@ -230,8 +238,10 @@ namespace Hamster {
 
         explicit(false) constexpr operator T &() && = delete;
         explicit(false) constexpr operator const T &() const && = delete;
-        constexpr T &operator->() && = delete;
+        constexpr T &get() && = delete;
+        [[nodiscard]] constexpr T &operator->() && = delete;
         constexpr const T &operator->() const && = delete;
+        [[nodiscard]] constexpr const T &get() const && = delete;
 
 
 
