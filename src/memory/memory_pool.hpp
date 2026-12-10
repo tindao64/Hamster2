@@ -11,20 +11,18 @@
 #include "misc/error.hpp"
 
 namespace Hamster {
-    template <typename T, Size NumSlots>
+    template <typename T>
     requires std::is_trivial_v<T>
     class MemoryPool {
-        static_assert(NumSlots > 0);
-
+    public:
         struct Slot {
             union {
-                Expect<Offset> next_free_idx = 0;
+                Expect<Index> next_free_idx;
                 T data;
             };
         };
 
-    public:
-        MemoryPool();
+        MemoryPool(void *storage, Size size_bytes);
 
         MemoryPool(const MemoryPool &) = delete;
         MemoryPool &operator=(const MemoryPool &) = delete;
@@ -33,67 +31,80 @@ namespace Hamster {
 
         void deallocate(T *obj);
 
-        Size num_allocated() const;
+        Size get_num_free() const;
 
     private:
-        Slot slots[NumSlots];
-        Expect<Offset> first_free_index;
-        Size allocated;
-
-        void init_slots();
+        // A forward linked intrusive allocator
+        Slot *slots;
+        Expect<Index> first_free_index;
+        Size num_free;
     };
 
-    template<typename T, Size NumSlots> requires std::is_trivial_v<T>
-    MemoryPool<T, NumSlots>::MemoryPool()
-        : allocated(0) {
-        init_slots();
+    template <typename T, Size NumSlots>
+    class StaticMemoryPool : public MemoryPool<T> {
+    public:
+        StaticMemoryPool()
+            : MemoryPool<T>(slots, NumSlots * sizeof(T)) {
+        }
+
+        Size num_allocated() const {
+            return NumSlots - MemoryPool<T>::get_num_free();
+        }
+
+    private:
+        struct alignas(T) Slot {
+            uint8_t data[sizeof(T)];
+        };
+        Slot slots[NumSlots];
+    };
+
+    template<typename T> requires std::is_trivial_v<T>
+    MemoryPool<T>::MemoryPool(void *storage, Size size_bytes) {
+        assert((uintptr_t)storage % alignof(T) == 0);
+
+        slots = static_cast<Slot *>(storage);
+        first_free_index = 0;
+        num_free = size_bytes / sizeof(T);
+
+        for (Index i = 0; i < num_free - 1; ++i) {
+            slots[i].next_free_idx = i + 1;
+        }
+        slots[num_free - 1].next_free_idx = {};
     }
 
-    template<typename T, Size NumSlots> requires std::is_trivial_v<T>
-    Expect<T *> MemoryPool<T, NumSlots>::allocate() {
+    template<typename T> requires std::is_trivial_v<T>
+    Expect<T *> MemoryPool<T>::allocate() {
         if (!first_free_index.is_ok()) {
             return Error::NOMEM;
         }
 
-        Offset slot_index = first_free_index;
+        Index slot_index = first_free_index;
 
         Slot &slot = slots[slot_index];
 
         first_free_index = slot.next_free_idx;
 
-        ++allocated;
+        --num_free;
 
         return &slot.data;
     }
 
-    template<typename T, Size NumSlots> requires std::is_trivial_v<T>
-    void MemoryPool<T, NumSlots>::deallocate(T *obj) {
+    template<typename T> requires std::is_trivial_v<T>
+    void MemoryPool<T>::deallocate(T *obj) {
         if (!obj) {
             return;
         }
-
-        assert(static_cast<void *>(obj) >= slots && static_cast<void *>(obj) < slots + NumSlots);
 
         Slot &slot = *reinterpret_cast<Slot *>(obj);
 
         slot.next_free_idx = first_free_index;
         first_free_index = &slot - slots;
 
-        --allocated;
+        ++num_free;
     }
 
-    template<typename T, Size NumSlots> requires std::is_trivial_v<T>
-    Size MemoryPool<T, NumSlots>::num_allocated() const {
-        return allocated;
-    }
-
-    template<typename T, Size NumSlots> requires std::is_trivial_v<T>
-    void MemoryPool<T, NumSlots>::init_slots() {
-        for (Index i = 0; i < NumSlots - 1; ++i) {
-            slots[i].next_free_idx = i + 1;
-        }
-
-        slots[NumSlots - 1].next_free_idx = {};
-        first_free_index = 0;
+    template<typename T> requires std::is_trivial_v<T>
+    Size MemoryPool<T>::get_num_free() const {
+        return num_free;
     }
 }

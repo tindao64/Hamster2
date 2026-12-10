@@ -10,7 +10,7 @@ using namespace Hamster;
 
 namespace {
     void test_basic_alloc() {
-        MemoryPool<int, 10> pool;
+        StaticMemoryPool<int, 10> pool;
 
         TEST_ASSERT_EQUAL(0, pool.num_allocated());
 
@@ -55,7 +55,7 @@ namespace {
     }
 
     void test_fill() {
-        MemoryPool<uint64_t, 10> pool;
+        StaticMemoryPool<uint64_t, 10> pool;
 
         TEST_ASSERT_EQUAL(0, pool.num_allocated());
 
