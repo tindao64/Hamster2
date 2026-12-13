@@ -12,6 +12,9 @@ namespace Hamster {
     class BackingStore {
     public:
 
+        static constexpr Index SWAP_LOC_POISON = 0x1FFFFF;
+        static constexpr Index SWAP_LOC_AUTO = 0x1FFFFE;
+
         virtual ~BackingStore() = default;
 
         /**
