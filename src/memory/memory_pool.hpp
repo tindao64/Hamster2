@@ -31,7 +31,13 @@ namespace Hamster {
 
         Expect<T *> allocate();
 
+        Expect<Index> allocate_index();
+
         void deallocate(T *obj);
+
+        void deallocate_index(Index i);
+
+        T *get_index(Index i);
 
         Size get_num_free() const;
 
@@ -95,6 +101,26 @@ namespace Hamster {
         --num_free;
 
         return &slot.data;
+    }
+
+    template<typename T> requires std::is_trivial_v<T>
+    Expect<Index> MemoryPool<T>::allocate_index() {
+        Expect<T *> obj = allocate();
+        if (!obj.is_ok()) {
+            return error;
+        }
+
+        return obj - &slots[0].data;
+    }
+
+    template<typename T> requires std::is_trivial_v<T>
+    void MemoryPool<T>::deallocate_index(Index i) {
+        deallocate(&slots[0].data + i);
+    }
+
+    template<typename T> requires std::is_trivial_v<T>
+    T *MemoryPool<T>::get_index(Index i) {
+        return &slots[i].data;
     }
 
     template<typename T> requires std::is_trivial_v<T>
