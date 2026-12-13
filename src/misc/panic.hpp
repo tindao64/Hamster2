@@ -16,4 +16,14 @@ namespace Hamster {
             abort();
         }
     }
+
+    // This is for really important stuff that should absolutely abort
+    // regardless of whether it's a debug or production build
+    //
+    // For others, just use `assert` macro
+    inline void assert_panic(const bool condition, const char *msg = "Assertion failed!") {
+        if (!condition) [[unlikely]] {
+            panic(msg);
+        }
+    }
 }
