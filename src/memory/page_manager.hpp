@@ -4,16 +4,11 @@
 
 #pragma once
 
-#include <assert.h>
-#include <cstring>
-#include <debug/debug.h>
-
 #include "backing_store.hpp"
 #include "bitset.hpp"
 #include "constants.hpp"
 #include "memory_pool.hpp"
 #include "misc/error.hpp"
-#include "misc/panic.hpp"
 #include "misc/permissions.hpp"
 
 namespace Hamster {
@@ -71,53 +66,6 @@ namespace Hamster {
          * abstracts a 64GB flat memory space that is swapped in and out on demand
          */
 
-        struct PageDataMetadataPage {
-            union Entry {
-                // This is used only when the page is currently in memory, and
-                // not swapped out
-                struct {
-                    uint32_t refcount : 10;
-                    // whether the page is completely swapped out
-                    // May be 0 when the page has a swap
-                    // operation in progress
-                    uint32_t is_swapped : 1; // = 0
-
-                    // the lower 16 bits go in the swap_location_lower16_table
-                    // when the page is in ram, so we can put the data slot
-                    // index here
-                    uint32_t swap_location_upper5 : 5;
-
-                    // The index of the physical data slot
-                    // special state: 0xFFFF zero page
-                    uint32_t data_slot_index : 16;
-                } paged_in;
-
-                // this is when the page is swapped out
-                struct {
-                    uint32_t refcount : 10;
-                    uint32_t is_swapped : 1; // = 1
-
-                    // special state: 0x1FFFFF explicitly invalid
-                    // special state: 0x1FFFFE unspecified swap location
-                    uint32_t swap_location : 21;
-                } swapped_out;
-
-                // When the page in question is not used yet
-                struct {
-                    uint32_t next_free : 24;
-                } unallocated;
-            };
-
-            Entry entries[1024];
-        };
-
-        using PageMetadata = PageDataMetadataPage::Entry;
-        using PageData = uint8_t[PAGE_SIZE];
-
-        // Marks a zero page that hasn't been touched yet
-        static constexpr uint16_t DATA_SLOT_ZERO_PAGE = 0xFFFF;
-
-
     public:
 
         // No backing store at all
@@ -130,6 +78,16 @@ namespace Hamster {
         PageManager(void *page_block, Size page_block_size, void *metadata_block, Size metadata_size);
 
 
+        // Layer 7: see below
+        /**
+         * Allocate an anonymous zero page.
+         *
+         * @param perms The permissions of the zero page
+         * @param is_cow Whether to make the zero page Copy on Write or Shared
+         * @return the page
+         * @retval EAGAIN Would need to wait for more memory. Try again.
+         */
+        Expect<PageDataDescriptor> try_alloc_zero_page(Permissions perms, bool is_cow = true);
 
         // Layer 10: Public API
 
@@ -170,9 +128,10 @@ namespace Hamster {
         Expect<> try_write(PageDataDescriptor &page, Offset page_offset, const void *buf, Size size);
 
 
-        //  will use at most 1 page slot (for the metadata)
         /**
-         * Create a new zeroed out page, without blocking
+         * Create a new page descriptor for a page on a backing store
+         * The resulting page will be marked as swapped out, and will
+         * retrieve from the specified location on first access.
          *
          * @param perms The permissions of the new handle
          * @param is_shared Whether the page should be a shared page, or an anonymous page
@@ -182,7 +141,8 @@ namespace Hamster {
          * @retval EAGAIN Would need to swap something out to make space
          * @retval ENOMEM Nothing left to allocate
          */
-        Expect<PageDataDescriptor> try_alloc_page(Permissions perms = Permissions::RW, bool is_shared = false, uint8_t backing_store_id = 1, uint32_t backing_store_target = BackingStore::SWAP_LOC_AUTO);
+        Expect<PageDataDescriptor> try_alloc_backed_page(Permissions perms = Permissions::RW, bool is_shared = false, uint8_t backing_store_id = 1, uint32_t backing_store_target = BackingStore::SWAP_LOC_AUTO);
+
 
         /**
          * Copies a page, either sharing it or marking it as CoW, without blocking
@@ -205,6 +165,56 @@ namespace Hamster {
         Expect<> try_free_page(PageDataDescriptor &page);
 
     private:
+        struct PageDataMetadataPage {
+            union Entry {
+                // This is used only when the page is currently in memory, and
+                // not swapped out
+                struct {
+                    uint32_t refcount : 10;
+                    // whether the page is completely swapped out
+                    // May be 0 when the page has a swap
+                    // operation in progress, or it is a zero page
+                    uint32_t is_swapped : 1; // = 0
+
+                    // the lower 16 bits go in the swap_location_lower16_table
+                    // when the page is in ram, so we can put the data slot
+                    // index here
+                    uint32_t swap_location_upper5 : 5;
+
+                    // The index of the physical data slot
+                    // special state: 0xFFFF zero page
+                    uint32_t data_slot_index : 16;
+                } paged_in;
+
+                // this is when the page is swapped out
+                struct {
+                    uint32_t refcount : 10;
+                    uint32_t is_swapped : 1; // = 1
+
+                    // special state: 0x1FFFFF explicitly invalid
+                    // special state: 0x1FFFFE unspecified swap location
+                    uint32_t swap_location : 21;
+                } swapped_out;
+
+                // When the page in question is not used yet
+                struct {
+                    uint32_t next_free : 24;
+                } unallocated;
+            };
+
+            Entry entries[1024];
+        };
+
+        using PageMetadata = PageDataMetadataPage::Entry;
+        using PageData = uint8_t[PAGE_SIZE];
+
+        // Marks a zero page that hasn't been touched yet
+        static constexpr uint16_t DATA_SLOT_ZERO_PAGE = 0xFFFF;
+
+
+
+
+
         // SLOW memory
 
         MemoryPool<PageData> page_slot_pool;
@@ -263,10 +273,10 @@ namespace Hamster {
         // Layer 1: data structure management
 
         uint32_t page_slot_data_id_get(uint16_t page_slot_id) const;
-        void page_slot_data_id_set(uint16_t page_slot_id, uint32_t page_data_id);
+        void page_slot_data_id_set(uint16_t page_slot_id, uint32_t page_data_id) const;
 
         uint8_t backing_store_id_get(uint16_t page_slot_id) const;
-        void backing_store_id_set(uint16_t page_slot_id, uint8_t swapper_id);
+        void backing_store_id_set(uint16_t page_slot_id, uint8_t swapper_id) const;
 
         Expect<uint16_t> try_alloc_raw_page_slot();
         void free_raw_page_slot(uint16_t slot_id);
@@ -342,7 +352,7 @@ namespace Hamster {
         // data
         //
         // Uses at most 1 page slot
-        Expect<PageData *> try_get_page_data(PageDataDescriptor &page, PageMetadata *&metadata);
+        Expect<PageData *> try_get_page_data(PageDataDescriptor page, PageMetadata *metadata);
 
 
 
@@ -354,6 +364,7 @@ namespace Hamster {
         Expect<PageMetadata *> try_get_page_metadata(PageDataDescriptor page);
 
         // Unpins the page metadata obtained above
+        // Note this unpins the page's metadata page, not unpin the page itself
         void unpin_page_metadata(PageDataDescriptor page);
 
 
@@ -377,14 +388,12 @@ namespace Hamster {
         Expect<PageMetadata *> try_get_or_alloc_page_metadata(uint32_t page_data_id);
 
 
-        // Layer 7: Allocating pages
 
         // Allocates a new zero page (without a real page slot)
         // Pops off the forward linked list, checks for ID 0 (OOM)
         //
         // This will use at most 1 page slot
-        Expect<PageDataDescriptor> try_alloc_zero_page(Permissions perms, bool is_cow = true, uint8_t backing_store_id = BACKING_STORE_DEFAULT, uint32_t backing_store_location = BackingStore::SWAP_LOC_AUTO);
-
+        //try_alloc_zero_page (declared above)
 
 
         // Layer 8: CoW
