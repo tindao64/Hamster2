@@ -22,7 +22,9 @@ namespace Hamster {
             };
         };
 
-        MemoryPool(void *storage, Size size_bytes);
+        // first_free sets the first one, for reserving a few entries at
+        // the start for whatever
+        MemoryPool(void *storage, Size size_bytes, Index first_free = 0);
 
         MemoryPool(const MemoryPool &) = delete;
         MemoryPool &operator=(const MemoryPool &) = delete;
@@ -32,6 +34,10 @@ namespace Hamster {
         void deallocate(T *obj);
 
         Size get_num_free() const;
+
+        Slot *get_raw_slots() const {
+            return slots;
+        }
 
     private:
         // A forward linked intrusive allocator
@@ -59,14 +65,16 @@ namespace Hamster {
     };
 
     template<typename T> requires std::is_trivial_v<T>
-    MemoryPool<T>::MemoryPool(void *storage, Size size_bytes) {
+    MemoryPool<T>::MemoryPool(void *storage, Size size_bytes, Index first_free) {
         assert((uintptr_t)storage % alignof(T) == 0);
 
         slots = static_cast<Slot *>(storage);
-        first_free_index = 0;
+        first_free_index = first_free;
         num_free = size_bytes / sizeof(T);
 
-        for (Index i = 0; i < num_free - 1; ++i) {
+        assert(first_free < num_free);
+
+        for (Index i = first_free; i < num_free - 1; ++i) {
             slots[i].next_free_idx = i + 1;
         }
         slots[num_free - 1].next_free_idx = {};
