@@ -6,6 +6,7 @@
 #pragma once
 
 #include <cstdint>
+#include <cstddef>
 
 #include "misc/types.hpp"
 
@@ -21,6 +22,7 @@ namespace Hamster {    // Page ID, shifted by some number of bits
     using Offset = int32_t;
     using Size = uint32_t;
     using Index = Size;
+    using Byte = std::byte;
 
     constexpr VirtualAddress operator+(const VirtualAddress addr, const Offset offset) {
         return VirtualAddress{enum_val(addr) + offset};
