@@ -6,8 +6,12 @@
 #pragma once
 
 
+#include <cstring>
+#include <utility>
+
 #include "backing_store.hpp"
 #include "page_manager.hpp"
+#include "misc/defer.hpp"
 #include "misc/panic.hpp"
 
 
@@ -16,7 +20,7 @@ namespace Hamster {
     inline uint32_t PageManager::page_slot_data_id_get(const uint16_t page_slot_id) const {
         uint8_t upper = page_slot_data_id_upper[page_slot_id];
         uint16_t lower = page_slot_data_id_lower[page_slot_id];
-        return  (upper << 16) | lower;
+        return (upper << 16) | lower;
     }
 
     inline void PageManager::page_slot_data_id_set(const uint16_t page_slot_id, const uint32_t page_data_id) const {
@@ -63,16 +67,16 @@ namespace Hamster {
 
     inline Expect<> PageManager::try_do_swap_in(const PageDataDescriptor page, void *const page_raw_data) {
         // TODO real swapping
-        (void)page;
-        (void)static_cast<void *>(page_raw_data);
-        (void)static_cast<void *>(this);
+        (void) page;
+        (void) static_cast<void *>(page_raw_data);
+        (void) static_cast<void *>(this);
         return Error::NOTSUP;
     }
 
     inline Expect<> PageManager::try_do_swap_out(const PageDataDescriptor page, const void *page_raw_data) {
-        (void)page;
-        (void)page_raw_data;
-        (void)static_cast<void *>(this);
+        (void) page;
+        (void) page_raw_data;
+        (void) static_cast<void *>(this);
         return Error::NOTSUP;
     }
 }
@@ -125,7 +129,7 @@ namespace Hamster {
 
 // Layer 3
 namespace Hamster {
-    inline Expect<> PageManager::try_ensure_paged_in(PageDataDescriptor page, PageMetadata *metadata) {
+    inline Expect<> PageManager::try_ensure_paged_in(const PageDataDescriptor page, PageMetadata *metadata) {
         const bool is_fully_swapped = metadata->swapped_out.is_swapped;
 
         uint16_t page_slot;
@@ -189,7 +193,6 @@ namespace Hamster {
 namespace Hamster {
     inline Expect<PageManager::PageData *> PageManager::try_get_page_data(
         PageDataDescriptor page, PageMetadata *metadata) {
-
         static PageData zero_page = {};
 
         if (page.get_perms() == (Permissions::WRITE | Permissions::EXECUTE)) {
@@ -232,6 +235,10 @@ namespace Hamster {
 namespace Hamster {
     inline Expect<PageManager::PageMetadata *> PageManager::try_get_page_metadata(const PageDataDescriptor page) {
         const uint32_t page_data_id = page.page_data_id;
+
+        if (page.get_perms() == (Permissions::WRITE | Permissions::EXECUTE)) {
+            return Error::FAULT;
+        }
 
         const uint32_t metadata_page_id = page_data_id >> 10;
         const uint32_t metadata_entry_index = page_data_id & 0x3FF;
@@ -301,32 +308,119 @@ namespace Hamster {
 
 // Layer 6
 namespace Hamster {
-    inline Expect<PageManager::PageMetadata *> PageManager::try_get_or_alloc_page_metadata(uint32_t page_data_id) {
+    inline Expect<PageManager::PageMetadata *> PageManager::try_alloc_page_metadata(uint32_t &page_data_id_out) {
+        if (first_free_page_data_id == 0) {
+            return Error::NOMEM;
+        }
+
+        const PageDataDescriptor first_free_page{first_free_page_data_id};
+        PageMetadata *first_free_page_metadata;
+
+        const Expect<PageMetadata *> res = try_get_page_metadata(first_free_page);
+        if (res.is_ok()) {
+            first_free_page_metadata = res;
+        } else {
+            if (error == Error::AGAIN) {
+                // just wait for it to be swapped
+                return Error::AGAIN;
+            }
+
+
+            // need to allocate
+
+            if (page_slot_pool.get_num_free() < 1) {
+                return Error::AGAIN;
+            }
+
+            const uint32_t metadata_page_id = first_free_page_data_id >> 10;
+
+            // If we reach here, it means that the first free page data ID was
+            // pointing to a to-be-allocated page, specifically the start of it
+            assert((first_free_page_data_id & 0x3FF) == 0);
+
+            const PageDataDescriptor metadata_page{metadata_page_id};
+
+            const Expect<PageMetadata *> metadata_page_metadata = try_get_page_metadata(metadata_page);
+
+            assert(metadata_page_metadata.is_ok());
+
+            // init metadata
+            metadata_page_metadata->swapped_out = {
+                .refcount = 1,
+                .is_swapped = true,
+                .swap_location = BackingStore::SWAP_LOC_AUTO
+            };
+
+
+            // allocate and initialize
+            const Expect<uint16_t> metadata_page_slot_id = try_alloc_page_slot(metadata_page, metadata_page_metadata);
+            // should never happen, since we have checked we have at least one free slot
+            assert_panic(metadata_page_slot_id.is_ok(), "Failed to allocate metadata page!");
+            PageDataMetadataPage *metadata_page_data = reinterpret_cast<PageDataMetadataPage *>(get_page_slot_data(metadata_page_slot_id));
+
+
+            // add entries to list
+            uint32_t data_id_it = metadata_page_id << 10;
+            for (PageMetadata &metadata : metadata_page_data->entries) {
+                // note that 0xFFFFFF+1 will truncate to 0, the intended behavior
+                metadata.unallocated.next_free = ++data_id_it;
+            }
+
+            // pin it in as required by contract
+            pinned_bitset.set(metadata_page_slot_id);
+
+
+            first_free_page_metadata = &metadata_page_data->entries[0];
+        }
+
+        page_data_id_out = first_free_page_data_id;
+
+        // advance the linked list
+        first_free_page_data_id = first_free_page_metadata->unallocated.next_free;
+
+        return first_free_page_metadata;
     }
 }
 
 // Layer 7
 namespace Hamster {
-    inline Expect<PageDataDescriptor> PageManager::try_alloc_zero_page(Permissions perms, bool is_cow) {
+    inline Expect<PageDataDescriptor> PageManager::try_alloc_zero_page(PageMetadata *&metadata, const Permissions perms, const bool is_cow) {
+        uint32_t new_data_id;
+        const Expect<PageMetadata *> new_metadata = try_alloc_page_metadata(new_data_id);
+        if (!new_metadata.is_ok()) {
+            return error;
+        }
+
+        new_metadata->paged_in = {
+            .refcount = 1,
+            .is_swapped = false,
+
+            // note the lower 16 bits are set directly into the slot by
+            // try_alloc_page_slot when we eventually need to allocate a
+            // slot
+            .swap_location_upper5 = BackingStore::SWAP_LOC_AUTO >> 16,
+
+            .data_slot_index = DATA_SLOT_ZERO_PAGE
+        };
+
+        metadata = new_metadata;
+
+        return PageDataDescriptor{new_data_id,perms,is_cow,BACKING_STORE_DEFAULT};
     }
 }
 
 // Layer 8
 namespace Hamster {
     inline Expect<> PageManager::try_cow_split_if_needed(PageDataDescriptor &page, PageMetadata *&metadata) {
-        //TODO preemptive checking of # of free page slots to exit early
-        // and not waste resource
-        // e.g. if (num_free_page_slots < 3) return Error::AGAIN;
-
-        // this is fine since we use cooperative threading, and there are no yield points
-        // in this function
+        // global buffer is fine since we use cooperative threading, and there are no yield points in this function
         static uint8_t buf[PAGE_SIZE];
 
         if (!try_ensure_paged_in(page, metadata).is_ok()) {
             return error;
         }
 
-        if (metadata->paged_in.data_slot_index != DATA_SLOT_ZERO_PAGE && !page.is_cow) { // not zero page or CoW
+        if (metadata->paged_in.data_slot_index != DATA_SLOT_ZERO_PAGE && !page.is_cow) {
+            // not zero page or CoW
             // no need to CoW split
             return {};
         }
@@ -346,13 +440,7 @@ namespace Hamster {
         }
 
 
-        // Will split the metadata below, if the page is CoW (if the
-        // page only has one reference there is no point in freeing it
-        // and making an identical metadata)
-        const bool should_split_metadata = (metadata->paged_in.refcount > 1);
-
-
-        Expect<uint8_t *> page_data = try_get_page_data(page, Permissions::READ, metadata);
+        Expect<PageData *> page_data = try_get_page_data(page, metadata);
         if (!page_data.is_ok()) {
             return error;
         }
@@ -361,14 +449,18 @@ namespace Hamster {
         memcpy(buf, page_data, PAGE_SIZE);
 
 
-
-
+        // Will split the metadata below, if the page is CoW (if the
+        // page only has one reference there is no point in freeing it
+        // and making an identical metadata)
+        //
         // if the page is not a zero page, we free the old reference,
         // and make it a new (zero) page
-        if (should_split_metadata) {
+        if (metadata->paged_in.refcount > 1) {
             // note that this page is guaranteed not shared
             // because of the checks above
-            Expect<PageDataDescriptor> new_zero_page = try_alloc_page(page.get_perms(), false, BACKING_STORE_DEFAULT, BackingStore::SWAP_LOC_AUTO);
+
+            PageMetadata *new_page_metadata;
+            Expect<PageDataDescriptor> new_zero_page = try_alloc_zero_page(new_page_metadata, page.get_perms());
             if (!new_zero_page.is_ok()) {
                 return error;
             }
@@ -383,15 +475,9 @@ namespace Hamster {
                 panic("cow split error");
             }
 
+
             page = new_zero_page;
-
-            Expect<PageMetadata *> new_metadata = try_get_page_metadata(page);
-
-            if (!new_metadata.is_ok()) {
-                panic("cow split error");
-            }
-
-            metadata = new_metadata;
+            metadata = new_page_metadata;
         }
 
         // re-initialize metadata
@@ -407,55 +493,120 @@ namespace Hamster {
 
         // allocate new page
 
-        Expect<uint16_t> new_page_slot = try_alloc_page_slot(page, metadata);
-        if (!new_page_slot.is_ok()) {
-            // This should never happen since we already
-            // verified we have enough free pages above
-            panic("cow split error");
-        }
-
-        // initialize slot
-        swap_busy_bitset.clear(new_page_slot);
+        const Expect<uint16_t> new_page_slot = try_alloc_page_slot(page, metadata);
+        // This should never happen since we already
+        // verified we have enough free pages above
+        assert_panic(new_page_slot.is_ok(), "cow split error");
 
         return {};
     }
 }
 
 
-
 // Layer 9
 namespace Hamster {
-    inline Expect<PageManager::PageData *> PageManager::try_get_page_data_write(PageDataDescriptor &page, PageMetadata &metadata) {
+    inline Expect<PageManager::PageData *> PageManager::try_get_page_data_write(PageDataDescriptor &page, PageMetadata *&metadata) {
+        if (!try_cow_split_if_needed(page, metadata).is_ok()) {
+            return error;
+        }
+
+        Expect<PageData *> res = try_get_page_data(page, metadata);
+        if (!res.is_ok()) {
+            // shouldn't happen
+            // TODO log this
+            return error;
+        }
+
+        assert(!metadata->paged_in.is_swapped);
+
+
+        uint16_t page_slot = metadata->paged_in.data_slot_index;
+        assert_panic(page_slot != DATA_SLOT_ZERO_PAGE, "CoW failed to split zero page!");
+
+        dirty_bitset.set(page_slot);
+
+        return res;
     }
 }
 
 // Layer 10 (Public API)
 namespace Hamster {
-    inline PageManager::PageManager(void *page_block, Size page_block_size, void *metadata_block, Size metadata_size) {
+    constexpr Size PageManager::slot_pool_size(const Size num_slots) {
+        return num_slots * PAGE_SIZE;
+    }
+
+    constexpr Size bitset_size(const Size num_slots) {
+        return num_slots / 8;
+    }
+
+    constexpr Size PageManager::metadata_block_size(const Size num_slots) {
+        return num_slots * 6 + 16 * PAGE_SIZE;
+    }
+
+
+    inline PageManager::PageManager(const uint16_t num_slots, Byte *slot_pool, Byte *metadata_block)
+        : page_slot_pool(slot_pool, slot_pool_size(num_slots)),
+
+          first_free_page_data_id(16384), // skip all the metadata pages
+
+          swap_location_lower16_table(reinterpret_cast<uint16_t *>(std::exchange(metadata_block, metadata_block + 2 * num_slots))),
+
+          clock_bitset(std::exchange(metadata_block, metadata_block + bitset_size(num_slots))),
+          clock_hand(0),
+          pinned_bitset(std::exchange(metadata_block, metadata_block + bitset_size(num_slots))),
+          dirty_bitset(std::exchange(metadata_block, metadata_block + bitset_size(num_slots))),
+          swap_busy_bitset(std::exchange(metadata_block, metadata_block + bitset_size(num_slots))),
+
+          root_metadata_pages(reinterpret_cast<PageDataMetadataPage *>(std::exchange(metadata_block, metadata_block + 16 * PAGE_SIZE))),
+
+          page_slot_data_id_upper(reinterpret_cast<uint8_t *>(std::exchange(metadata_block, metadata_block + num_slots))),
+          page_slot_data_id_lower(reinterpret_cast<uint16_t *>(std::exchange(metadata_block, metadata_block + 2 * num_slots))),
+
+          backing_store_ids(reinterpret_cast<uint8_t *>(std::exchange(metadata_block, metadata_block + num_slots))) {
+        assert(num_slots >= 32); // basic sanity check, for alignment
+
+
+        // Initialize root pages
+        for (Index page = 0; page < 16; ++page) {
+            for (PageMetadata &metadata : root_metadata_pages[page].entries) {
+                // mark as unused
+                // Don't add to the linked list, since we don't want to allocate these
+                metadata.swapped_out = {
+                    .refcount = 0,
+                    .is_swapped = true,
+                    .swap_location = BackingStore::SWAP_LOC_POISON
+                };
+            }
+        }
+
+        // Others don't need initialization, will be initialized when they are used
     }
 
     inline Expect<> PageManager::try_read(PageDataDescriptor page, const Offset page_offset, void *const buf, const Size size) {
         Expect<> res = {};
-
 
         Expect<PageMetadata *> metadata = try_get_page_metadata(page);
         if (!metadata.is_ok()) {
             return error;
         }
 
-        // note this will never change `page` or `metadata` since we are not
-        // writing
-        Expect<uint8_t *> page_data = try_get_page_data(page, Permissions::READ, metadata);
+        Expect<PageData *> page_data = try_get_page_data(page, metadata);
         if (!page_data.is_ok()) {
             res = error;
+            goto cleanup_metadata;
+        }
+
+        // check *after* getting data, to catch invalid page handle before access denied
+        if (!page.get_perms().check(Permissions::READ)) {
+            res = Error::ACCES;
             goto cleanup_metadata;
         }
 
         memcpy(buf, page_data + page_offset, size);
 
 
-        cleanup_metadata:
-            unpin_page_metadata(page);
+    cleanup_metadata:
+        unpin_page_metadata(page);
 
         return res;
     }
@@ -469,27 +620,127 @@ namespace Hamster {
             return error;
         }
 
-        Expect<uint8_t *> page_data = try_get_page_data(page, Permissions::WRITE, metadata);
+        Expect<PageData *> page_data = try_get_page_data(page, metadata);
         if (!page_data.is_ok()) {
             res = error;
+            goto cleanup_metadata;
+        }
+
+        if (!page.get_perms().check(Permissions::WRITE)) {
+            res = Error::ACCES;
             goto cleanup_metadata;
         }
 
         memcpy(page_data + page_offset, buf, size);
 
 
-        cleanup_metadata:
-            unpin_page_metadata(page);
+    cleanup_metadata:
+        unpin_page_metadata(page);
 
         return res;
     }
 
-    inline Expect<PageDataDescriptor> PageManager::try_alloc_page(Permissions perms, bool is_shared, uint8_t backing_store_id, uint32_t backing_store_target) {
+    inline Expect<PageDataDescriptor> PageManager::try_alloc_backed_page(const Permissions perms, bool is_shared, uint8_t backing_store_id, uint32_t backing_store_target) {
+        PageMetadata *metadata;
+
+        Expect<PageDataDescriptor> page = try_alloc_zero_page(metadata, perms, !is_shared);
+        if (!page.is_ok()) {
+            return error;
+        }
+
+        // We can overwrite this since zero page owns nothing
+        metadata->swapped_out = {
+            .refcount = 1,
+            .is_swapped = true,
+            .swap_location = backing_store_target
+        };
+
+        page.get().backing_store_id = backing_store_id;
+
+        unpin_page_metadata(page);
+
+        return page;
     }
 
-    inline Expect<PageDataDescriptor> PageManager::try_copy_page(PageDataDescriptor page) {
+    inline Expect<PageDataDescriptor> PageManager::try_alloc_zero_page(Permissions perms, bool is_cow) {
+        PageMetadata *metadata;
+
+        Expect<PageDataDescriptor> page = try_alloc_zero_page(metadata, perms, !is_cow);
+        if (!page.is_ok()) {
+            return error;
+        }
+
+        unpin_page_metadata(page);
+
+        return page;
+    }
+
+    inline Expect<PageDataDescriptor> PageManager::try_copy_page(PageDataDescriptor &page) {
+        Expect<PageMetadata *> metadata = try_get_page_metadata(page);
+        if (!metadata.is_ok()) {
+            return error;
+        }
+        DEFER(cleanup_metadata, {
+            unpin_page_metadata(page);
+        });
+
+
+        if (metadata->paged_in.refcount == 1023) {
+            // Refcount full
+
+            if (!page.is_cow) {
+                // Cannot split a shared page
+                return Error::NOMEM;
+            }
+
+            // split up the page, but also reference it because
+            // we want to try to split up any pages used repeatedly for
+            // copying, instead of CoW splitting every single time
+            if (!try_cow_split_if_needed(page, metadata).is_ok()) {
+                return error;
+            }
+        }
+
+        assert(metadata->paged_in.refcount < 1023);
+
+        ++metadata->paged_in.refcount;
+
+        return page;
     }
 
     inline Expect<> PageManager::try_free_page(PageDataDescriptor &page) {
+        Expect<PageMetadata *> metadata = try_get_page_metadata(page);
+        if (!metadata) {
+            return error;
+        }
+        DEFER(cleanup_metadata, {
+            unpin_page_metadata(page);
+        });
+
+        --metadata->paged_in.refcount;
+        if (metadata->paged_in.refcount > 0) {
+            // done, no additional cleanup
+            return {};
+        }
+
+
+        // Increment it again if something fails
+        DEFER(refcount_inc, {
+            ++metadata->paged_in.refcount;
+        });
+
+        if (metadata->swapped_out.is_swapped) {
+            if (!try_mark_swap_unused(page).is_ok()) {
+                return error;
+            }
+        } else {
+            free_page_slot(metadata);
+        }
+
+        // done
+        page = PageDataDescriptor::INVALID;
+        refcount_inc.cancel();
+
+        return {};
     }
 }

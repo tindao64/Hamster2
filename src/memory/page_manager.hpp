@@ -30,20 +30,19 @@ namespace Hamster {
         constexpr friend bool operator==(PageDataDescriptor, PageDataDescriptor) = default;
 
     private:
-
         friend class PageManager;
 
         constexpr PageDataDescriptor(const uint32_t page_data_id, const Permissions perms = Permissions::READ | Permissions::WRITE,
-            const bool is_cow = true, const uint8_t backing_store_id = 1)
+                                     const bool is_cow = true, const uint8_t backing_store_id = 1)
             : page_data_id(page_data_id), perms(perms), is_cow(is_cow), backing_store_id(backing_store_id) {
         }
 
-        uint32_t page_data_id : 24;
-        uint32_t perms : 3;
-        uint32_t is_cow : 1;
+        uint32_t page_data_id: 24;
+        uint32_t perms: 3;
+        uint32_t is_cow: 1;
 
         // 0 == none, 1 == default, 2+ == other
-        uint32_t backing_store_id : 4;
+        uint32_t backing_store_id: 4;
     };
 
     // that thing should be cheap always
@@ -55,7 +54,7 @@ namespace Hamster {
 
 
     constexpr PageDataDescriptor PageDataDescriptor::INVALID{
-        0, Permissions::WRITE | Permissions::EXECUTE, false, 0
+        0,Permissions::WRITE | Permissions::EXECUTE,false,0
     };
 
     template<>
@@ -67,27 +66,28 @@ namespace Hamster {
          */
 
     public:
-
         // No backing store at all
         static constexpr uint8_t BACKING_STORE_NONE = 0;
         // Use the system default
         static constexpr uint8_t BACKING_STORE_DEFAULT = 1;
 
 
-
-        PageManager(void *page_block, Size page_block_size, void *metadata_block, Size metadata_size);
-
-
-        // Layer 7: see below
         /**
-         * Allocate an anonymous zero page.
+         * Construct the Page Manager
          *
-         * @param perms The permissions of the zero page
-         * @param is_cow Whether to make the zero page Copy on Write or Shared
-         * @return the page
-         * @retval EAGAIN Would need to wait for more memory. Try again.
+         * Calculate the size of the blocks with functions below
+         *
+         * @param num_slots The number of physical RAM slots
+         * @param slot_pool The pool where pages are stored
+         * @param metadata_block The block of memory where metadata will go
          */
-        Expect<PageDataDescriptor> try_alloc_zero_page(Permissions perms, bool is_cow = true);
+        PageManager(uint16_t num_slots, Byte *slot_pool, Byte *metadata_block);
+
+        // Calculate the memory block sizes above
+
+        static constexpr Size slot_pool_size(Size num_slots);
+
+        static constexpr Size metadata_block_size(Size num_slots);
 
         // Layer 10: Public API
 
@@ -143,6 +143,15 @@ namespace Hamster {
          */
         Expect<PageDataDescriptor> try_alloc_backed_page(Permissions perms = Permissions::RW, bool is_shared = false, uint8_t backing_store_id = 1, uint32_t backing_store_target = BackingStore::SWAP_LOC_AUTO);
 
+        /**
+         * Allocate an anonymous zero page.
+         *
+         * @param perms The permissions of the zero page
+         * @param is_cow Whether to make the zero page Copy on Write or Shared
+         * @return the page
+         * @retval EAGAIN Would need to wait for more memory. Try again.
+         */
+        Expect<PageDataDescriptor> try_alloc_zero_page(Permissions perms, bool is_cow = true);
 
         /**
          * Copies a page, either sharing it or marking it as CoW, without blocking
@@ -154,7 +163,7 @@ namespace Hamster {
          * @retval ENOMEM Page refcount is full, and page is a shared page (not CoW)
          * @retval EFAULT Page is explicitly invalidated
          */
-        Expect<PageDataDescriptor> try_copy_page(PageDataDescriptor page);
+        Expect<PageDataDescriptor> try_copy_page(PageDataDescriptor& page);
 
         /**
          * Free a page, without blocking
@@ -170,35 +179,35 @@ namespace Hamster {
                 // This is used only when the page is currently in memory, and
                 // not swapped out
                 struct {
-                    uint32_t refcount : 10;
+                    uint32_t refcount: 10;
                     // whether the page is completely swapped out
                     // May be 0 when the page has a swap
                     // operation in progress, or it is a zero page
-                    uint32_t is_swapped : 1; // = 0
+                    uint32_t is_swapped: 1; // = 0
 
                     // the lower 16 bits go in the swap_location_lower16_table
                     // when the page is in ram, so we can put the data slot
                     // index here
-                    uint32_t swap_location_upper5 : 5;
+                    uint32_t swap_location_upper5: 5;
 
                     // The index of the physical data slot
                     // special state: 0xFFFF zero page
-                    uint32_t data_slot_index : 16;
+                    uint32_t data_slot_index: 16;
                 } paged_in;
 
                 // this is when the page is swapped out
                 struct {
-                    uint32_t refcount : 10;
-                    uint32_t is_swapped : 1; // = 1
+                    uint32_t refcount: 10;
+                    uint32_t is_swapped: 1; // = 1
 
                     // special state: 0x1FFFFF explicitly invalid
                     // special state: 0x1FFFFE unspecified swap location
-                    uint32_t swap_location : 21;
+                    uint32_t swap_location: 21;
                 } swapped_out;
 
                 // When the page in question is not used yet
                 struct {
-                    uint32_t next_free : 24;
+                    uint32_t next_free: 24;
                 } unallocated;
             };
 
@@ -212,14 +221,16 @@ namespace Hamster {
         static constexpr uint16_t DATA_SLOT_ZERO_PAGE = 0xFFFF;
 
 
-
-
-
         // SLOW memory
 
         MemoryPool<PageData> page_slot_pool;
 
         // FAST memory
+
+        // The first available page data ID, start of a forward
+        // linked list intrusive allocator (in .unallocated of
+        // PageMetadata)
+        uint32_t first_free_page_data_id;
 
         // the LOWER 16 BITS of the swap locations, only for
         // the actively paged in pages
@@ -268,18 +279,20 @@ namespace Hamster {
         uint8_t *backing_store_ids; // size [num_slots / 2]
 
 
-
-
         // Layer 1: data structure management
 
         uint32_t page_slot_data_id_get(uint16_t page_slot_id) const;
+
         void page_slot_data_id_set(uint16_t page_slot_id, uint32_t page_data_id) const;
 
         uint8_t backing_store_id_get(uint16_t page_slot_id) const;
+
         void backing_store_id_set(uint16_t page_slot_id, uint8_t swapper_id) const;
 
         Expect<uint16_t> try_alloc_raw_page_slot();
+
         void free_raw_page_slot(uint16_t slot_id);
+
         PageData *get_page_slot_data(uint16_t slot_id);
 
         // Raw swap management
@@ -291,10 +304,7 @@ namespace Hamster {
         // same thing, only here for forwarding to correct backing store
         Expect<> try_do_swap_out(PageDataDescriptor page, const void *page_raw_data);
 
-
-
-
-
+        Expect<> try_mark_swap_unused(PageDataDescriptor page);
 
 
         // Layer 2: Page slot + metadata
@@ -307,7 +317,7 @@ namespace Hamster {
         // !! LEAVES THE DATA UNINITIALIZED !!
         Expect<uint16_t> try_alloc_page_slot(PageDataDescriptor page, PageMetadata *metadata);
 
-        // Frees a page slot through metadata, and marks the page
+        // Frees a page slot, and marks the page
         // as swapped out
         //
         // This does not actually do the swap
@@ -316,10 +326,6 @@ namespace Hamster {
         //
         // Metadata must be pinned
         void free_page_slot(PageMetadata *metadata);
-
-
-
-
 
 
         // Layer 3: Ensure paged in
@@ -339,10 +345,6 @@ namespace Hamster {
         Expect<> try_ensure_paged_in(PageDataDescriptor page, PageMetadata *metadata);
 
 
-
-
-
-
         // Layer 4: Read-only page data access
 
         // calls try_ensure_paged_in
@@ -355,7 +357,6 @@ namespace Hamster {
         Expect<PageData *> try_get_page_data(PageDataDescriptor page, PageMetadata *metadata);
 
 
-
         // Layer 5: Get existing metadata
 
         // Pins the metadata page in, PLEASE UNPIN!!!
@@ -366,8 +367,6 @@ namespace Hamster {
         // Unpins the page metadata obtained above
         // Note this unpins the page's metadata page, not unpin the page itself
         void unpin_page_metadata(PageDataDescriptor page);
-
-
 
 
         // Layer 6: Creating metadata
@@ -385,28 +384,30 @@ namespace Hamster {
         // This also pins it in, UNPIN AS ABOVE!!
         // either grabs it directly from existing metadata page, or allocates a new one
         // This will use at most 1 page slot.
-        Expect<PageMetadata *> try_get_or_alloc_page_metadata(uint32_t page_data_id);
+        Expect<PageMetadata *> try_alloc_page_metadata(uint32_t &page_data_id_out);
 
 
-
+        // Layer 7: Page allocation
         // Allocates a new zero page (without a real page slot)
         // Pops off the forward linked list, checks for ID 0 (OOM)
         //
+        // The metadata result will be pinned. UNPIN!
+        //
         // This will use at most 1 page slot
         //try_alloc_zero_page (declared above)
+        Expect<PageDataDescriptor> try_alloc_zero_page(PageMetadata *&metadata_out, Permissions perms, bool is_cow = true);
 
 
         // Layer 8: CoW
 
         // deep copies if refcount > 1, does nothing if refcount == 1 or if page is not CoW
+        //
         // Also allocates real page for zero pages
         // If this indeed splits, then it will unpin the
-        // metadata and reassign the new (pinned) one
+        // metadata and reassign the new (pinned) one.
+        //
         // This will use at most 3 page slots.
         Expect<> try_cow_split_if_needed(PageDataDescriptor &page, PageMetadata *&metadata);
-
-
-
 
 
         // Layer 9: Writable page data
@@ -414,8 +415,9 @@ namespace Hamster {
         // Gets page data usable for writing
         // Marks it as dirty, and performs CoW if necessary
         // This will use at most 3 page slots.
-        Expect<PageData *> try_get_page_data_write(PageDataDescriptor &page, PageMetadata &metadata);
+        Expect<PageData *> try_get_page_data_write(PageDataDescriptor &page, PageMetadata *&metadata);
     };
-
 } // Hamster
 
+
+#include "page_manager_impl.inl"
