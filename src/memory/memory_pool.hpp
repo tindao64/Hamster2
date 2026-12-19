@@ -115,7 +115,7 @@ namespace Hamster {
 
     template<typename T> requires std::is_trivial_v<T>
     void MemoryPool<T>::deallocate_index(Index i) {
-        deallocate(&slots[0].data + i);
+        deallocate(&slots[i].data);
     }
 
     template<typename T> requires std::is_trivial_v<T>
