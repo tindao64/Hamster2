@@ -16,6 +16,11 @@ namespace Hamster {
     public:
         static const PageDataDescriptor INVALID;
 
+        // Default construct an INVALID page
+        constexpr PageDataDescriptor()
+            : PageDataDescriptor(0, Permissions::WRITE | Permissions::EXECUTE, false, 0) {
+        }
+
         // Special permissions:
         // write+execute: INVALID
 
@@ -53,9 +58,7 @@ namespace Hamster {
     static_assert(std::is_trivially_destructible_v<PageDataDescriptor>);
 
 
-    constexpr PageDataDescriptor PageDataDescriptor::INVALID{
-        0,Permissions::WRITE | Permissions::EXECUTE,false,0
-    };
+    constexpr PageDataDescriptor PageDataDescriptor::INVALID;
 
     template<>
     inline constexpr const PageDataDescriptor &error_val<PageDataDescriptor> = PageDataDescriptor::INVALID;
@@ -88,6 +91,8 @@ namespace Hamster {
         static constexpr Size slot_pool_size(Size num_slots);
 
         static constexpr Size metadata_block_size(Size num_slots);
+
+        static constexpr Size NUM_SLOTS_MAX = 65534; // leave one for zero page value
 
         // Layer 10: Public API
 
@@ -159,7 +164,6 @@ namespace Hamster {
          * @param page The page to copy
          * @return The new page
          * @retval EAGAIN Would need to swap in the page, or swap something out to make space
-         * @retval EACCES Page does not have read permissions
          * @retval ENOMEM Page refcount is full, and page is a shared page (not CoW)
          * @retval EFAULT Page is explicitly invalidated
          */
@@ -220,6 +224,7 @@ namespace Hamster {
         // Marks a zero page that hasn't been touched yet
         static constexpr uint16_t DATA_SLOT_ZERO_PAGE = 0xFFFF;
 
+        const uint16_t num_slots;
 
         // SLOW memory
 
@@ -291,9 +296,9 @@ namespace Hamster {
 
         Expect<uint16_t> try_alloc_raw_page_slot();
 
-        void free_raw_page_slot(uint16_t slot_id);
+        void free_raw_page_slot(uint16_t page_slot_id);
 
-        PageData *get_page_slot_data(uint16_t slot_id);
+        PageData *get_page_slot_data(uint16_t page_slot_id);
 
         // Raw swap management
 

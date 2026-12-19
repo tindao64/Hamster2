@@ -10,7 +10,6 @@
 #include <utility>
 
 #include "backing_store.hpp"
-#include "page_manager.hpp"
 #include "misc/defer.hpp"
 #include "misc/panic.hpp"
 
@@ -18,17 +17,20 @@
 // Layer 1 of page manager
 namespace Hamster {
     inline uint32_t PageManager::page_slot_data_id_get(const uint16_t page_slot_id) const {
+        assert(page_slot_id < num_slots);
         uint8_t upper = page_slot_data_id_upper[page_slot_id];
         uint16_t lower = page_slot_data_id_lower[page_slot_id];
         return (upper << 16) | lower;
     }
 
     inline void PageManager::page_slot_data_id_set(const uint16_t page_slot_id, const uint32_t page_data_id) const {
+        assert(page_slot_id < num_slots);
         page_slot_data_id_upper[page_slot_id] = page_data_id >> 16;
         page_slot_data_id_lower[page_slot_id] = page_data_id & 0xFFFF;
     }
 
     inline uint8_t PageManager::backing_store_id_get(uint16_t page_slot_id) const {
+        assert(page_slot_id < num_slots);
         const uint8_t word = backing_store_ids[page_slot_id >> 1];
 
         const uint8_t shift = (page_slot_id & 1) << 2;
@@ -37,6 +39,8 @@ namespace Hamster {
     }
 
     inline void PageManager::backing_store_id_set(const uint16_t page_slot_id, const uint8_t swapper_id) const {
+        assert(page_slot_id < num_slots);
+        assert(swapper_id < 16);
         uint8_t &word = backing_store_ids[page_slot_id >> 1];
 
         const uint8_t shift = (page_slot_id & 1) << 2;
@@ -53,16 +57,22 @@ namespace Hamster {
             return error;
         }
 
+        assert(slot_id < num_slots);
+
         return slot_id.get();
     }
 
-    inline void PageManager::free_raw_page_slot(uint16_t slot_id) {
-        assert_panic(!pinned_bitset.get(slot_id), "Attempt to free pinned slot!");
-        page_slot_pool.deallocate_index(slot_id);
+    inline void PageManager::free_raw_page_slot(uint16_t page_slot_id) {
+        assert(page_slot_id < num_slots);
+
+        assert_panic(!pinned_bitset.get(page_slot_id), "Attempt to free pinned slot!");
+        page_slot_pool.deallocate_index(page_slot_id);
     }
 
-    inline PageManager::PageData *PageManager::get_page_slot_data(uint16_t slot_id) {
-        return page_slot_pool.get_index(slot_id);
+    inline PageManager::PageData *PageManager::get_page_slot_data(uint16_t page_slot_id) {
+        assert(page_slot_id < num_slots);
+
+        return page_slot_pool.get_index(page_slot_id);
     }
 
     inline Expect<> PageManager::try_do_swap_in(const PageDataDescriptor page, void *const page_raw_data) {
@@ -79,6 +89,12 @@ namespace Hamster {
         (void) static_cast<void *>(this);
         return Error::NOTSUP;
     }
+
+    inline Expect<> PageManager::try_mark_swap_unused(const PageDataDescriptor page) {
+        (void) page;
+        (void) static_cast<void *>(this);
+        return Error::NOTSUP;
+    }
 }
 
 
@@ -92,13 +108,14 @@ namespace Hamster {
             return error;
         }
 
-        if (metadata->swapped_out.is_swapped) {
-            swap_location_lower16_table[slot_id] = metadata->swapped_out.swap_location & 0xFFFF;
-        } else {
+        if (!metadata->swapped_out.is_swapped) {
             // zero page
             assert(metadata->paged_in.data_slot_index == DATA_SLOT_ZERO_PAGE);
-            swap_location_lower16_table[slot_id] = BackingStore::SWAP_LOC_AUTO & 0xFFFF;
+
+            metadata->swapped_out.swap_location = BackingStore::SWAP_LOC_AUTO;
         }
+
+        swap_location_lower16_table[slot_id] = metadata->swapped_out.swap_location & 0xFFFF;
 
         clock_bitset.set(slot_id);
         pinned_bitset.clear(slot_id);
@@ -114,15 +131,18 @@ namespace Hamster {
     }
 
     inline void PageManager::free_page_slot(PageMetadata *metadata) {
-        if (metadata->swapped_out.is_swapped || metadata->paged_in.data_slot_index == DATA_SLOT_ZERO_PAGE) {
+        if (metadata->swapped_out.is_swapped) {
             // no slot to free
             return;
         }
 
         const uint16_t slot_id = metadata->paged_in.data_slot_index;
-        free_raw_page_slot(slot_id);
+        if (slot_id != DATA_SLOT_ZERO_PAGE) {
+            free_raw_page_slot(slot_id);
 
-        metadata->paged_in.data_slot_index = swap_location_lower16_table[slot_id];
+            metadata->paged_in.data_slot_index = swap_location_lower16_table[slot_id];
+        }
+
         metadata->swapped_out.is_swapped = true;
     }
 }
@@ -135,6 +155,11 @@ namespace Hamster {
         uint16_t page_slot;
 
         if (!is_fully_swapped) {
+            if (metadata->paged_in.data_slot_index == DATA_SLOT_ZERO_PAGE) {
+                // zero page, skip the busy check
+                return {};
+            }
+
             const bool is_swapping = swap_busy_bitset.get(metadata->paged_in.data_slot_index);
 
             if (!is_swapping) {
@@ -217,8 +242,6 @@ namespace Hamster {
         const uint16_t page_slot_id = metadata->paged_in.data_slot_index;
 
 
-        // note that the write check above will split any
-        // zero pages for writing operation
         if (page_slot_id == DATA_SLOT_ZERO_PAGE) {
             // zero page state
             return &zero_page;
@@ -419,13 +442,11 @@ namespace Hamster {
             return error;
         }
 
-        if (metadata->paged_in.data_slot_index != DATA_SLOT_ZERO_PAGE && !page.is_cow) {
-            // not zero page or CoW
-            // no need to CoW split
-            return {};
-        }
-
-        if (page.is_cow && metadata->paged_in.refcount == 1) {
+        // Only split if:
+        // - page is a zero page, or
+        // - page is CoW and refcount>1
+        if (metadata->paged_in.data_slot_index != DATA_SLOT_ZERO_PAGE
+            && (!page.is_cow || metadata->paged_in.refcount == 1)) {
             return {};
         }
 
@@ -455,10 +476,7 @@ namespace Hamster {
         //
         // if the page is not a zero page, we free the old reference,
         // and make it a new (zero) page
-        if (metadata->paged_in.refcount > 1) {
-            // note that this page is guaranteed not shared
-            // because of the checks above
-
+        if (page.is_cow && metadata->paged_in.refcount > 1) {
             PageMetadata *new_page_metadata;
             Expect<PageDataDescriptor> new_zero_page = try_alloc_zero_page(new_page_metadata, page.get_perms());
             if (!new_zero_page.is_ok()) {
@@ -480,15 +498,7 @@ namespace Hamster {
             metadata = new_page_metadata;
         }
 
-        // re-initialize metadata
-        // Note there is nothing leaked here, since the
-        // page is guaranteed a zero page at this point
-        metadata->swapped_out = {
-            .refcount = 1,
-            .is_swapped = true,
-            .swap_location = BackingStore::SWAP_LOC_AUTO
-        };
-
+        // set before allocating page slot, so it propagates into slot metadata
         page.backing_store_id = BACKING_STORE_DEFAULT;
 
         // allocate new page
@@ -497,6 +507,9 @@ namespace Hamster {
         // This should never happen since we already
         // verified we have enough free pages above
         assert_panic(new_page_slot.is_ok(), "cow split error");
+
+        PageData *slot_data = get_page_slot_data(new_page_slot);
+        memcpy(slot_data, buf, PAGE_SIZE);
 
         return {};
     }
@@ -545,24 +558,24 @@ namespace Hamster {
 
 
     inline PageManager::PageManager(const uint16_t num_slots, Byte *slot_pool, Byte *metadata_block)
-        : page_slot_pool(slot_pool, slot_pool_size(num_slots)),
+        : num_slots(num_slots),
 
-          first_free_page_data_id(16384), // skip all the metadata pages
+          page_slot_pool(slot_pool, slot_pool_size(num_slots)), // skip all the metadata pages
+
+          first_free_page_data_id(16384),
 
           swap_location_lower16_table(reinterpret_cast<uint16_t *>(std::exchange(metadata_block, metadata_block + 2 * num_slots))),
-
           clock_bitset(std::exchange(metadata_block, metadata_block + bitset_size(num_slots))),
           clock_hand(0),
           pinned_bitset(std::exchange(metadata_block, metadata_block + bitset_size(num_slots))),
           dirty_bitset(std::exchange(metadata_block, metadata_block + bitset_size(num_slots))),
+
           swap_busy_bitset(std::exchange(metadata_block, metadata_block + bitset_size(num_slots))),
 
           root_metadata_pages(reinterpret_cast<PageDataMetadataPage *>(std::exchange(metadata_block, metadata_block + 16 * PAGE_SIZE))),
-
           page_slot_data_id_upper(reinterpret_cast<uint8_t *>(std::exchange(metadata_block, metadata_block + num_slots))),
-          page_slot_data_id_lower(reinterpret_cast<uint16_t *>(std::exchange(metadata_block, metadata_block + 2 * num_slots))),
 
-          backing_store_ids(reinterpret_cast<uint8_t *>(std::exchange(metadata_block, metadata_block + num_slots))) {
+          page_slot_data_id_lower(reinterpret_cast<uint16_t *>(std::exchange(metadata_block, metadata_block + 2 * num_slots))), backing_store_ids(reinterpret_cast<uint8_t *>(std::exchange(metadata_block, metadata_block + num_slots))) {
         assert(num_slots >= 32); // basic sanity check, for alignment
 
 
@@ -602,7 +615,7 @@ namespace Hamster {
             goto cleanup_metadata;
         }
 
-        memcpy(buf, page_data + page_offset, size);
+        memcpy(buf, &(*page_data)[page_offset], size);
 
 
     cleanup_metadata:
@@ -612,32 +625,26 @@ namespace Hamster {
     }
 
     inline Expect<> PageManager::try_write(PageDataDescriptor &page, const Offset page_offset, const void *const buf, const Size size) {
-        Expect<> res = {};
-
-
         Expect<PageMetadata *> metadata = try_get_page_metadata(page);
         if (!metadata.is_ok()) {
             return error;
         }
-
-        Expect<PageData *> page_data = try_get_page_data(page, metadata);
-        if (!page_data.is_ok()) {
-            res = error;
-            goto cleanup_metadata;
-        }
+        DEFER(cleanup_metadata, {
+            unpin_page_metadata(page);
+        });
 
         if (!page.get_perms().check(Permissions::WRITE)) {
-            res = Error::ACCES;
-            goto cleanup_metadata;
+            return Error::ACCES;
         }
 
-        memcpy(page_data + page_offset, buf, size);
+        Expect<PageData *> page_data = try_get_page_data_write(page, metadata);
+        if (!page_data.is_ok()) {
+            return error;
+        }
 
+        memcpy(&(*page_data)[page_offset], buf, size);
 
-    cleanup_metadata:
-        unpin_page_metadata(page);
-
-        return res;
+        return {};
     }
 
     inline Expect<PageDataDescriptor> PageManager::try_alloc_backed_page(const Permissions perms, bool is_shared, uint8_t backing_store_id, uint32_t backing_store_target) {
@@ -665,7 +672,7 @@ namespace Hamster {
     inline Expect<PageDataDescriptor> PageManager::try_alloc_zero_page(Permissions perms, bool is_cow) {
         PageMetadata *metadata;
 
-        Expect<PageDataDescriptor> page = try_alloc_zero_page(metadata, perms, !is_cow);
+        Expect<PageDataDescriptor> page = try_alloc_zero_page(metadata, perms, is_cow);
         if (!page.is_ok()) {
             return error;
         }
