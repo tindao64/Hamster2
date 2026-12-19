@@ -28,6 +28,6 @@ namespace Hamster {
 #define CONCAT_IMPL(a, b) a##b
 #define CONCAT(a, b) CONCAT_IMPL(a, b)
 
-#define DEFER(name, ...) ::Hamster::Defer (name){[&]{__VA_ARGS__;}}
+#define DEFER(name, ...) ::Hamster::Defer name{[&]{__VA_ARGS__;}}
 
 }
