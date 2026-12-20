@@ -84,7 +84,7 @@ namespace Hamster {
          * @param slot_pool The pool where pages are stored
          * @param metadata_block The block of memory where metadata will go
          */
-        PageManager(uint16_t num_slots, Byte *slot_pool, Byte *metadata_block);
+        PageManager(Size num_slots, Byte *slot_pool, Byte *metadata_block);
 
         // Calculate the memory block sizes above
 
@@ -92,7 +92,7 @@ namespace Hamster {
 
         static constexpr Size metadata_block_size(Size num_slots);
 
-        static constexpr Size NUM_SLOTS_MAX = 65534; // leave one for zero page value
+        static constexpr Size NUM_SLOTS_MAX = 65536; // leave one for zero page value
 
         // Layer 10: Public API
 
@@ -224,7 +224,7 @@ namespace Hamster {
         // Marks a zero page that hasn't been touched yet
         static constexpr uint16_t DATA_SLOT_ZERO_PAGE = 0xFFFF;
 
-        const uint16_t num_slots;
+        const Size num_slots;
 
         // SLOW memory
 

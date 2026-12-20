@@ -16,7 +16,7 @@
 
 
 struct DefaultPageManagerConfig {
-    uint16_t num_slots;
+    Hamster::Size num_slots;
     Hamster::Byte *slot_pool, *metadata_block;
 };
 

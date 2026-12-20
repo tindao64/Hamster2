@@ -9,8 +9,8 @@
 
 namespace {
     constexpr size_t NUM_SLOTS = Hamster::PageManager::NUM_SLOTS_MAX;
-    alignas(4) Hamster::Byte page_manager_pool[Hamster::PageManager::slot_pool_size(NUM_SLOTS)];
-    alignas(4) Hamster::Byte page_manager_meta[Hamster::PageManager::metadata_block_size(NUM_SLOTS)];
+    alignas(void *) Hamster::Byte page_manager_pool[Hamster::PageManager::slot_pool_size(NUM_SLOTS)];
+    alignas(void *) Hamster::Byte page_manager_meta[Hamster::PageManager::metadata_block_size(NUM_SLOTS)];
 }
 
 DefaultPageManagerConfig default_page_manager_config{

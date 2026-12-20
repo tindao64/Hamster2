@@ -5,6 +5,8 @@
 
 #pragma once
 
+#include <cassert>
+
 #include "types.hpp"
 
 namespace Hamster {
@@ -15,6 +17,7 @@ namespace Hamster {
          */
         explicit Bitset(void *data)
             : data(static_cast<uint32_t *>(data)) {
+            assert((uintptr_t)data % alignof(uint32_t) == 0);
         }
 
         bool get(const Index index) const {

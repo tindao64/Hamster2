@@ -544,7 +544,10 @@ namespace Hamster {
 
 // Layer 10 (Public API)
 namespace Hamster {
-    constexpr Size PageManager::slot_pool_size(const Size num_slots) {
+    constexpr Size PageManager::slot_pool_size(Size num_slots) {
+        if (num_slots > 65535) {
+            num_slots = 65535;
+        }
         return num_slots * PAGE_SIZE;
     }
 
@@ -557,12 +560,12 @@ namespace Hamster {
     }
 
 
-    inline PageManager::PageManager(const uint16_t num_slots, Byte *slot_pool, Byte *metadata_block)
+    inline PageManager::PageManager(Size num_slots, Byte *slot_pool, Byte *metadata_block)
         : num_slots(num_slots),
 
-          page_slot_pool(slot_pool, slot_pool_size(num_slots)), // skip all the metadata pages
+          page_slot_pool(slot_pool, slot_pool_size(num_slots)),
 
-          first_free_page_data_id(16384),
+          first_free_page_data_id(16384), // skip all the metadata pages
 
           swap_location_lower16_table(reinterpret_cast<uint16_t *>(std::exchange(metadata_block, metadata_block + 2 * num_slots))),
           clock_bitset(std::exchange(metadata_block, metadata_block + bitset_size(num_slots))),
@@ -577,6 +580,7 @@ namespace Hamster {
 
           page_slot_data_id_lower(reinterpret_cast<uint16_t *>(std::exchange(metadata_block, metadata_block + 2 * num_slots))), backing_store_ids(reinterpret_cast<uint8_t *>(std::exchange(metadata_block, metadata_block + num_slots))) {
         assert(num_slots >= 32); // basic sanity check, for alignment
+        assert((num_slots & (num_slots - 1)) == 0);
 
 
         // Initialize root pages
