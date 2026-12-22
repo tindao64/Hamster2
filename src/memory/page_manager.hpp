@@ -155,11 +155,14 @@ namespace Hamster {
          * @param is_cow Whether to make the zero page Copy on Write or Shared
          * @return the page
          * @retval EAGAIN Would need to wait for more memory. Try again.
+         * @retval ENOMEM Nothing left to allocate
          */
         Expect<PageDataDescriptor> try_alloc_zero_page(Permissions perms, bool is_cow = true);
 
         /**
          * Copies a page, either sharing it or marking it as CoW, without blocking
+         *
+         * This will split up any pinned CoW pages
          *
          * @param page The page to copy
          * @return The new page
@@ -174,8 +177,69 @@ namespace Hamster {
          *
          * @param page The page to free
          * @retval EAGAIN Would need to swap in the page metadata
+         * @retval EFAULT Invalid page
          */
         Expect<> try_free_page(PageDataDescriptor &page);
+
+
+        /**
+         * Pin the page in
+         * This will split up any CoW/zero pages
+         *
+         * @param page The page to pin
+         * @param required_perms The requested permissions that are needed
+         * @return A pointer to the start of the page's data. Holds PAGE_SIZE bytes.
+         * @retval EAGAIN Not enough page slots to do without blocking.
+         * @retval EACCES Page does not have required permissions
+         * @retval EFAULT Invalid page
+         */
+        Expect<void *> try_pin_page(PageDataDescriptor &page, Permissions required_perms = Permissions::RW);
+
+        /**
+         * Unpin a pinned page from above
+         *
+         * Undefined if page was not pinned
+         *
+         * @param page The page to unpin
+         * @retval EAGAIN Need to page in the metadata
+         * @retval EFAULT invalid page
+         */
+        Expect<> try_unpin_page(PageDataDescriptor page);
+
+
+        /**
+         * For a shared page (not CoW), invalidate it such that other handles can't use it anymore.
+         * For a CoW page, this will do nothing.
+         *
+         * Note that this function preserves the page's data and backing store, only invalidating the *other* handles that point to the same page.
+         *
+         * @param page The page to invalidate
+         * @retval EFAULT invalid page
+         * @retval EAGAIN Need to block
+         */
+        Expect<> try_unshare_page(PageDataDescriptor &page);
+
+
+        /**
+         * Register a backing store to the page manager
+         *
+         * @param backing_store The backing store to register
+         * @return The backing store ID to use.
+         * @retval ENOMEM Backing store slots full
+         */
+        Expect<uint8_t> register_backing_store(BackingStore *backing_store);
+
+        /**
+         * Remove a backing store.
+         *
+         * Undefined if pages are still using the backing store.
+         *
+         * TODO: refcount the backing store to prevent dangling references to a backing store.
+         *
+         * @param backing_store_id The backing store to unregister
+         */
+        void unregister_backing_store(uint8_t backing_store_id);
+
 
     private:
         struct PageDataMetadataPage {
@@ -253,11 +317,6 @@ namespace Hamster {
         Bitset clock_bitset;
         uint16_t clock_hand;
 
-        // A separate bitset of pinned pages
-        // Also separated on its own, since the CLOCK routine needs
-        // to efficiently scan for unpinned pages
-        Bitset pinned_bitset;
-
         // These bitsets are indexed the same way
 
         // whether the page has been changed in memory since
@@ -283,6 +342,16 @@ namespace Hamster {
         // Accessed as [physical_page_slot >> 1] & 0xF and [physical_page_slot >> 1] >> 4
         uint8_t *backing_store_ids; // size [num_slots / 2]
 
+        // Pin refcounts
+        // Indexed by page_slot_id
+        uint8_t *pin_counts; // size [num_slots]
+
+
+        // Stores backing stores 2-15
+        StaticMemoryPool<BackingStore *, 14> backing_store_pool;
+        // backing store 1
+        BackingStore *default_backing_store;
+
 
         // Layer 1: data structure management
 
@@ -300,16 +369,22 @@ namespace Hamster {
 
         PageData *get_page_slot_data(uint16_t page_slot_id);
 
+        Expect<> pin_page_slot(uint16_t page_slot_id) const;
+
+        void unpin_page_slot(uint16_t page_slot_id) const;
+
+        bool is_slot_pinned(uint16_t page_slot_id) const;
+
         // Raw swap management
 
-        // Should only be called by try_ensure_paged_in routine
-        // Only here for forwarding to the correct backing store
-        Expect<> try_do_swap_in(PageDataDescriptor page, void *page_raw_data);
+        Expect<> try_do_swap_in(uint8_t backing_store_id, PageData *page_data, uint32_t source_location);
 
-        // same thing, only here for forwarding to correct backing store
-        Expect<> try_do_swap_out(PageDataDescriptor page, const void *page_raw_data);
+        Expect<Index> try_do_swap_out(uint8_t backing_store_id, const PageData *page_data, uint32_t target_location);
 
-        Expect<> try_mark_swap_unused(PageDataDescriptor page);
+        Expect<> try_do_mark_swap_unused(uint8_t backing_store_id, uint32_t location);
+
+        // returns pointer to the backing store pointer for mutability
+        Expect<BackingStore **> get_backing_store(uint8_t id);
 
 
         // Layer 2: Page slot + metadata
@@ -331,6 +406,17 @@ namespace Hamster {
         //
         // Metadata must be pinned
         void free_page_slot(PageMetadata *metadata);
+
+        // Expects the page to have an existing slot of data, and
+        // not be a zero page
+        Expect<> try_swap_out(PageDataDescriptor page, PageMetadata *metadata);
+
+        // Expects the page to have an existing slot of data, and
+        // already be marked as swap busy. Overwrites the data.
+        Expect<> try_swap_in(PageDataDescriptor page, const PageMetadata *metadata);
+
+        // Must not be a zero page
+        Expect<> try_mark_swap_unused(PageDataDescriptor page, const PageMetadata *metadata);
 
 
         // Layer 3: Ensure paged in
