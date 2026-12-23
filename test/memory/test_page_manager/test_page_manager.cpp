@@ -1139,6 +1139,504 @@ namespace {
         check_page(orig, 0, pbuf);
         free_ok(orig);
     }
+
+    // --- Pin / unshare helpers -------------------------------------------
+
+    /// Pin a page and return a pointer to its PAGE_SIZE bytes. May change `page` (CoW/zero split).
+    void *pin_ok(PageDataDescriptor &page, Permissions perms = Permissions::RW) {
+        auto res = retry([&] { return pm().try_pin_page(page, perms); });
+        TEST_ASSERT_TRUE_MESSAGE(res.is_ok(), "pin failed");
+
+        void *p = static_cast<void *>(res);
+        TEST_ASSERT_NOT_NULL_MESSAGE(p, "pin returned null");
+        return p;
+    }
+
+    void unpin_ok(PageDataDescriptor page) {
+        auto res = retry([&] { return pm().try_unpin_page(page); });
+        TEST_ASSERT_TRUE_MESSAGE(res.is_ok(), "unpin failed");
+    }
+
+    void unshare_ok(PageDataDescriptor &page) {
+        auto res = retry([&] { return pm().try_unshare_page(page); });
+        TEST_ASSERT_TRUE_MESSAGE(res.is_ok(), "unshare failed");
+    }
+
+    /// Write the pattern for (page_idx, seed) through a pinned pointer
+    void write_ptr(void *p, Size page_idx, uint32_t seed) {
+        fill_page_pattern(pbuf, static_cast<uint32_t>(page_idx), seed);
+        memcpy(p, pbuf, PAGE_BYTES);
+    }
+
+    /// Check the pinned memory holds the pattern for (page_idx, seed)
+    void check_ptr(const void *p, Size page_idx, uint32_t seed) {
+        fill_page_pattern(pbuf, static_cast<uint32_t>(page_idx), seed);
+
+        if (memcmp(pbuf, p, PAGE_BYTES) != 0) {
+            fail_page(page_idx);
+        }
+    }
+
+    // ========================================================================
+    // Pinning
+    // ========================================================================
+
+    void test_pin_zero_page_is_zero() {
+        auto page = alloc_zero();
+
+        void *p = pin_ok(page);
+
+        static Byte zeros[PAGE_BYTES];
+        memset(zeros, 0, PAGE_BYTES);
+        TEST_ASSERT_EQUAL_MEMORY(zeros, p, PAGE_BYTES);
+
+        unpin_ok(page);
+    }
+
+    void test_pin_write_visible_to_read() {
+        auto page = alloc_zero();
+
+        void *p = pin_ok(page);
+        fill_seq(wbuf, PAGE_BYTES, 1);
+        memcpy(p, wbuf, PAGE_BYTES);
+        unpin_ok(page);
+
+        assert_page_equals(page, wbuf);
+    }
+
+    void test_write_visible_through_pin() {
+        auto page = alloc_zero();
+
+        fill_seq(wbuf, PAGE_BYTES, 2);
+        write_ok(page, 0, wbuf, PAGE_BYTES);
+
+        void *p = pin_ok(page);
+        TEST_ASSERT_EQUAL_MEMORY(wbuf, p, PAGE_BYTES);
+        unpin_ok(page);
+    }
+
+    void test_pin_splits_cow_copy() {
+        auto orig = alloc_zero(Permissions::RW, true);
+
+        static Byte before[PAGE_BYTES], after[PAGE_BYTES];
+        fill_seq(before, PAGE_BYTES, 3);
+        fill_seq(after, PAGE_BYTES, 4);
+        write_ok(orig, 0, before, PAGE_BYTES);
+
+        auto copy = copy_page(orig);
+
+        // Pinning gives raw access, so it has to split the copy off first
+        void *p = pin_ok(copy);
+        TEST_ASSERT_EQUAL_MEMORY(before, p, PAGE_BYTES);
+
+        memcpy(p, after, PAGE_BYTES);
+        unpin_ok(copy);
+
+        assert_page_equals(orig, before);
+        assert_page_equals(copy, after);
+    }
+
+    void test_pin_splits_cow_original() {
+        auto orig = alloc_zero(Permissions::RW, true);
+
+        static Byte before[PAGE_BYTES], after[PAGE_BYTES];
+        fill_seq(before, PAGE_BYTES, 3);
+        fill_seq(after, PAGE_BYTES, 4);
+        write_ok(orig, 0, before, PAGE_BYTES);
+
+        auto copy = copy_page(orig);
+
+        void *p = pin_ok(orig);
+        TEST_ASSERT_EQUAL_MEMORY(before, p, PAGE_BYTES);
+
+        memcpy(p, after, PAGE_BYTES);
+        unpin_ok(orig);
+
+        assert_page_equals(copy, before);
+        assert_page_equals(orig, after);
+    }
+
+    void test_pin_split_zero_page_leaves_others_zero() {
+        auto a = alloc_zero(Permissions::RW, true);
+        auto b = alloc_zero(Permissions::RW, true);
+
+        void *p = pin_ok(a);
+        fill_seq(wbuf, PAGE_BYTES, 5);
+        memcpy(p, wbuf, PAGE_BYTES);
+        unpin_ok(a);
+
+        assert_page_equals(a, wbuf);
+        assert_page_zero(b);
+
+        // A zero page allocated afterwards is also unaffected
+        auto c = alloc_zero(Permissions::RW, true);
+        assert_page_zero(c);
+    }
+
+    void test_pin_shared_page_is_not_split() {
+        // Shared pages are meant to keep sharing: raw writes must show up in every handle
+        auto orig = alloc_zero(Permissions::RW, false);
+        auto copy = copy_page(orig);
+
+        void *p = pin_ok(copy);
+        fill_seq(wbuf, PAGE_BYTES, 6);
+        memcpy(p, wbuf, PAGE_BYTES);
+        unpin_ok(copy);
+
+        assert_page_equals(orig, wbuf);
+        assert_page_equals(copy, wbuf);
+    }
+
+    void test_copy_splits_pinned_cow_page() {
+        // While a CoW page is pinned, writes through the pointer bypass CoW. So copying
+        // a pinned page must not leave the copy sharing data with the pinned memory.
+        auto orig = alloc_zero(Permissions::RW, true);
+
+        static Byte before[PAGE_BYTES], after[PAGE_BYTES];
+        fill_seq(before, PAGE_BYTES, 7);
+        fill_seq(after, PAGE_BYTES, 8);
+        write_ok(orig, 0, before, PAGE_BYTES);
+
+        void *p = pin_ok(orig);
+        auto copy = copy_page(orig);
+
+        // Raw write through the pinned pointer, after the copy was made
+        memcpy(p, after, PAGE_BYTES);
+        unpin_ok(orig);
+
+        assert_page_equals(copy, before);
+        assert_page_equals(orig, after);
+    }
+
+    void test_pin_requires_permissions() {
+        // Read-only page: RW pin refused, READ pin fine
+        auto ro = alloc_zero(Permissions::READ);
+
+        auto res = retry([&] { return pm().try_pin_page(ro, Permissions::RW); });
+        TEST_ASSERT_FALSE(res.is_ok());
+        TEST_ASSERT_EQUAL(Error::ACCES, error);
+
+        void *p = pin_ok(ro, Permissions::READ);
+        static Byte zeros[PAGE_BYTES];
+        memset(zeros, 0, PAGE_BYTES);
+        TEST_ASSERT_EQUAL_MEMORY(zeros, p, PAGE_BYTES);
+        unpin_ok(ro);
+
+        // Write-only page: READ pin refused, WRITE pin fine
+        auto wo = alloc_zero(Permissions::WRITE);
+
+        res = retry([&] { return pm().try_pin_page(wo, Permissions::READ); });
+        TEST_ASSERT_FALSE(res.is_ok());
+        TEST_ASSERT_EQUAL(Error::ACCES, error);
+
+        pin_ok(wo, Permissions::WRITE);
+        unpin_ok(wo);
+    }
+
+    void test_pin_invalid_page_faults() {
+        // Ask only for WRITE, which INVALID has, so the only possible failure is EFAULT
+        PageDataDescriptor bad = PageDataDescriptor::INVALID;
+        auto res = retry([&] { return pm().try_pin_page(bad, Permissions::WRITE); });
+        TEST_ASSERT_FALSE(res.is_ok());
+        TEST_ASSERT_EQUAL(Error::FAULT, error);
+
+        PageDataDescriptor def;
+        res = retry([&] { return pm().try_pin_page(def, Permissions::WRITE); });
+        TEST_ASSERT_FALSE(res.is_ok());
+        TEST_ASSERT_EQUAL(Error::FAULT, error);
+    }
+
+    void test_unpin_invalid_page_faults() {
+        auto res = retry([&] { return pm().try_unpin_page(PageDataDescriptor::INVALID); });
+        TEST_ASSERT_FALSE(res.is_ok());
+        TEST_ASSERT_EQUAL(Error::FAULT, error);
+    }
+
+    void test_pin_many_pages_at_once() {
+        constexpr Size COUNT = 64;
+        static_assert(COUNT <= MAX_PAGES);
+        static void *ptrs[COUNT];
+
+        alloc_many(vec_a, COUNT, true);
+        write_all(vec_a, 1);
+
+        for (Size i = 0; i < COUNT; ++i) {
+            ptrs[i] = pin_ok(vec_a[i]);
+        }
+
+        // Pinned data is right, and no two pinned pages overlap
+        for (Size i = 0; i < COUNT; ++i) {
+            check_ptr(ptrs[i], i, 1);
+
+            for (Size j = i + 1; j < COUNT; ++j) {
+                const uintptr_t a = reinterpret_cast<uintptr_t>(ptrs[i]);
+                const uintptr_t b = reinterpret_cast<uintptr_t>(ptrs[j]);
+                const uintptr_t dist = a > b ? a - b : b - a;
+                TEST_ASSERT_TRUE_MESSAGE(dist >= PAGE_BYTES, "pinned pages overlap");
+            }
+        }
+
+        // Rewrite all of them through the pointers
+        for (Size i = 0; i < COUNT; ++i) {
+            write_ptr(ptrs[i], i, 2);
+        }
+
+        for (Size i = 0; i < COUNT; ++i) {
+            unpin_ok(vec_a[i]);
+        }
+
+        verify_all(vec_a, 2);
+    }
+
+    void test_pinned_data_stable_while_other_pages_churn() {
+        auto pinned = alloc_zero();
+        void *p = pin_ok(pinned);
+        write_ptr(p, 0, 1);
+
+        // Use a pile of other pages, then free them again
+        const Size churn = big_pages() / 4;
+        alloc_many(vec_a, churn, true);
+        write_all(vec_a, 2);
+        verify_all(vec_a, 2);
+        free_all(vec_a);
+
+        // The pinned memory did not move or change
+        check_ptr(p, 0, 1);
+        unpin_ok(pinned);
+
+        fill_page_pattern(pbuf, 0, 1);
+        assert_page_equals(pinned, pbuf);
+    }
+
+    void test_pin_unpin_cycles_do_not_leak() {
+        // Far more cycles than there are slots: a pin that leaked a slot would run out
+        for (Size i = 0; i < 2 * num_slots; ++i) {
+            auto page = alloc_zero();
+
+            Byte *p = static_cast<Byte *>(pin_ok(page));
+            p[0] = static_cast<Byte>(i & 0xFF);
+            unpin_ok(page);
+
+            Byte back = static_cast<Byte>(0);
+            read_ok(page, 0, &back, 1);
+            TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(i & 0xFF), static_cast<uint8_t>(back));
+
+            free_ok(page);
+        }
+    }
+
+    // --- Pinning big regions ---------------------------------------------
+
+    void test_pin_half_of_16mib_at_once() {
+        static void *pins[MAX_PAGES];
+
+        const Size n = big_pages() / 2;
+        alloc_many(vec_a, n, true);
+        write_all(vec_a, 1);
+
+        for (Size i = 0; i < n; ++i) {
+            pins[i] = pin_ok(vec_a[i]);
+        }
+
+        for (Size i = 0; i < n; ++i) {
+            check_ptr(pins[i], i, 1);
+            write_ptr(pins[i], i, 2);
+        }
+
+        for (Size i = 0; i < n; ++i) {
+            unpin_ok(vec_a[i]);
+        }
+
+        verify_all(vec_a, 2);
+    }
+
+    void test_pin_cow_copies_of_8mib_at_once() {
+        // Pinning every copy splits all of them off the originals: 16MiB live by the end
+        static void *pins[MAX_PAGES];
+
+        const Size n = big_pages() / 2;
+        alloc_many(vec_a, n, true);
+        write_all(vec_a, 1);
+        copy_all(vec_a, vec_b);
+
+        for (Size i = 0; i < n; ++i) {
+            pins[i] = pin_ok(vec_b[i]);
+        }
+
+        for (Size i = 0; i < n; ++i) {
+            check_ptr(pins[i], i, 1);
+            write_ptr(pins[i], i, 2);
+        }
+
+        for (Size i = 0; i < n; ++i) {
+            unpin_ok(vec_b[i]);
+        }
+
+        verify_all(vec_a, 1);
+        verify_all(vec_b, 2);
+    }
+
+    // ========================================================================
+    // Freeing invalid pages
+    // ========================================================================
+
+    void test_free_invalid_page_faults() {
+        PageDataDescriptor bad = PageDataDescriptor::INVALID;
+        auto res = retry([&] { return pm().try_free_page(bad); });
+        TEST_ASSERT_FALSE(res.is_ok());
+        TEST_ASSERT_EQUAL(Error::FAULT, error);
+
+        PageDataDescriptor def;
+        res = retry([&] { return pm().try_free_page(def); });
+        TEST_ASSERT_FALSE(res.is_ok());
+        TEST_ASSERT_EQUAL(Error::FAULT, error);
+    }
+
+    // ========================================================================
+    // Unsharing
+    // ========================================================================
+
+    void test_unshare_invalidates_other_handles() {
+        auto a = alloc_zero(Permissions::RW, false);
+        auto b = copy_page(a);
+        auto c = copy_page(a);
+
+        fill_seq(wbuf, PAGE_BYTES, 9);
+        write_ok(a, 0, wbuf, PAGE_BYTES);
+
+        // Keep `b`; `a` and `c` must stop working
+        unshare_ok(b);
+
+        auto res = retry([&] { return pm().try_read(a, 0, rbuf, 8); });
+        TEST_ASSERT_FALSE(res.is_ok());
+        TEST_ASSERT_EQUAL(Error::FAULT, error);
+
+        res = retry([&] { return pm().try_read(c, 0, rbuf, 8); });
+        TEST_ASSERT_FALSE(res.is_ok());
+        TEST_ASSERT_EQUAL(Error::FAULT, error);
+
+        res = retry([&] { return pm().try_write(c, 0, wbuf, 8); });
+        TEST_ASSERT_FALSE(res.is_ok());
+        TEST_ASSERT_EQUAL(Error::FAULT, error);
+
+        // The page we kept still has its data and is fully usable
+        assert_page_equals(b, wbuf);
+
+        fill_seq(wbuf, PAGE_BYTES, 10);
+        write_ok(b, 0, wbuf, PAGE_BYTES);
+        assert_page_equals(b, wbuf);
+    }
+
+    void test_unshare_only_handle_is_harmless() {
+        auto a = alloc_zero(Permissions::RW, false);
+
+        fill_seq(wbuf, PAGE_BYTES, 11);
+        write_ok(a, 0, wbuf, PAGE_BYTES);
+
+        unshare_ok(a);
+
+        assert_page_equals(a, wbuf);
+    }
+
+    void test_unshare_cow_page_does_nothing() {
+        auto orig = alloc_zero(Permissions::RW, true);
+
+        static Byte before[PAGE_BYTES], after[PAGE_BYTES];
+        fill_seq(before, PAGE_BYTES, 12);
+        fill_seq(after, PAGE_BYTES, 13);
+        write_ok(orig, 0, before, PAGE_BYTES);
+
+        auto copy = copy_page(orig);
+
+        unshare_ok(orig);
+
+        // Both handles still work, and still behave like CoW
+        assert_page_equals(orig, before);
+        assert_page_equals(copy, before);
+
+        write_ok(copy, 0, after, PAGE_BYTES);
+        assert_page_equals(orig, before);
+        assert_page_equals(copy, after);
+    }
+
+    void test_unshare_then_copy_again() {
+        auto a = alloc_zero(Permissions::RW, false);
+        auto b = copy_page(a);
+
+        fill_seq(wbuf, PAGE_BYTES, 14);
+        write_ok(a, 0, wbuf, PAGE_BYTES);
+
+        unshare_ok(b);
+
+        // The kept handle can be shared again, and the new handles really share
+        auto c = copy_page(b);
+        assert_page_equals(c, wbuf);
+
+        fill_seq(wbuf, PAGE_BYTES, 15);
+        write_ok(c, 0, wbuf, PAGE_BYTES);
+        assert_page_equals(b, wbuf);
+    }
+
+    void test_unshare_resets_full_refcount() {
+        // Assumes the refcount tops out at 1023 references (see the max-references test)
+        constexpr Size MAX_REFS = 1023;
+        static_assert(MAX_REFS - 1 <= MAX_PAGES);
+
+        auto orig = alloc_zero(Permissions::RW, false);
+
+        vec_b.clear();
+        for (Size i = 1; i < MAX_REFS; ++i) {
+            vec_b.push(copy_page(orig));
+        }
+
+        // Full: no more copies
+        auto res = retry([&] { return pm().try_copy_page(orig); });
+        TEST_ASSERT_FALSE(res.is_ok());
+        TEST_ASSERT_EQUAL(Error::NOMEM, error);
+
+        // Dropping every other handle frees up all the references again
+        unshare_ok(orig);
+
+        for (Size i = 0; i < 8; ++i) {
+            auto extra = copy_page(orig);
+            (void) extra;
+        }
+    }
+
+    void test_unshare_invalid_page_faults() {
+        PageDataDescriptor bad = PageDataDescriptor::INVALID;
+        auto res = retry([&] { return pm().try_unshare_page(bad); });
+        TEST_ASSERT_FALSE(res.is_ok());
+        TEST_ASSERT_EQUAL(Error::FAULT, error);
+
+        PageDataDescriptor def;
+        res = retry([&] { return pm().try_unshare_page(def); });
+        TEST_ASSERT_FALSE(res.is_ok());
+        TEST_ASSERT_EQUAL(Error::FAULT, error);
+    }
+
+    void test_unshare_many_shared_pages_big() {
+        // Share 8MiB, then keep only the copy side of every page
+        const Size n = big_pages() / 2;
+
+        alloc_many(vec_a, n, false);
+        write_all(vec_a, 1);
+        copy_all(vec_a, vec_b);
+
+        for (Size i = 0; i < n; ++i) {
+            unshare_ok(vec_b[i]);
+        }
+
+        // Kept handles have the data
+        verify_all(vec_b, 1);
+
+        // Every original handle is dead
+        for (Size i = 0; i < n; ++i) {
+            auto res = retry([&] { return pm().try_read(vec_a[i], 0, rbuf, 8); });
+            TEST_ASSERT_FALSE(res.is_ok());
+            TEST_ASSERT_EQUAL(Error::FAULT, error);
+        }
+    }
 }
 
 #define RUN_PM_TEST(t)          \
@@ -1203,6 +1701,30 @@ void hamster_main() {
     RUN_PM_TEST(test_mixed_cow_shared_and_plain_16mib);
     RUN_PM_TEST(test_shared_page_max_references);
     RUN_PM_TEST(test_cow_page_many_references);
+    RUN_PM_TEST(test_pin_zero_page_is_zero);
+    RUN_PM_TEST(test_pin_write_visible_to_read);
+    RUN_PM_TEST(test_write_visible_through_pin);
+    RUN_PM_TEST(test_pin_splits_cow_copy);
+    RUN_PM_TEST(test_pin_splits_cow_original);
+    RUN_PM_TEST(test_pin_split_zero_page_leaves_others_zero);
+    RUN_PM_TEST(test_pin_shared_page_is_not_split);
+    RUN_PM_TEST(test_copy_splits_pinned_cow_page);
+    RUN_PM_TEST(test_pin_requires_permissions);
+    RUN_PM_TEST(test_pin_invalid_page_faults);
+    RUN_PM_TEST(test_unpin_invalid_page_faults);
+    RUN_PM_TEST(test_pin_many_pages_at_once);
+    RUN_PM_TEST(test_pinned_data_stable_while_other_pages_churn);
+    RUN_PM_TEST(test_pin_unpin_cycles_do_not_leak);
+    RUN_PM_TEST(test_pin_half_of_16mib_at_once);
+    RUN_PM_TEST(test_pin_cow_copies_of_8mib_at_once);
+    RUN_PM_TEST(test_free_invalid_page_faults);
+    RUN_PM_TEST(test_unshare_invalidates_other_handles);
+    RUN_PM_TEST(test_unshare_only_handle_is_harmless);
+    RUN_PM_TEST(test_unshare_cow_page_does_nothing);
+    RUN_PM_TEST(test_unshare_then_copy_again);
+    RUN_PM_TEST(test_unshare_resets_full_refcount);
+    RUN_PM_TEST(test_unshare_invalid_page_faults);
+    RUN_PM_TEST(test_unshare_many_shared_pages_big);
 
     UNITY_END();
 }

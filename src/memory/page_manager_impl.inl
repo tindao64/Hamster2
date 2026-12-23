@@ -854,12 +854,11 @@ namespace Hamster {
             if (!try_cow_split_if_needed(page, metadata).is_ok()) {
                 return error;
             }
-
-
-            // done, no need to increment
-            return page;
         }
 
+        assert(metadata->paged_in.refcount < 1023);
+
+        ++metadata->paged_in.refcount;
 
         // Split up pinned CoW pages
 
@@ -869,17 +868,19 @@ namespace Hamster {
 
             // skip zero and unpinned pages
             if (page_slot_id != DATA_SLOT_ZERO_PAGE && is_slot_pinned(page_slot_id)) {
-                if (!try_cow_split_if_needed(page, metadata).is_ok()) {
+                // Here, we must preserve the original
+                // page, and return a new one split off of
+                // it, instead of splitting the original
+                PageDataDescriptor new_page = page;
+                PageMetadata *new_metadata = metadata;
+                if (!try_cow_split_if_needed(new_page, new_metadata).is_ok()) {
                     return error;
                 }
 
-                return page;
+                return new_page;
             }
         }
 
-        assert(metadata->paged_in.refcount < 1023);
-
-        ++metadata->paged_in.refcount;
 
         return page;
     }
@@ -998,6 +999,9 @@ namespace Hamster {
         if (!new_page.is_ok()) {
             return error;
         }
+        DEFER(cleanup_new_metadata, {
+            unpin_page_metadata(new_page);
+        });
 
 
         const PageMetadata old_metadata = *metadata;
@@ -1016,6 +1020,10 @@ namespace Hamster {
         metadata->swapped_out.is_swapped = true;
         metadata->swapped_out.swap_location = BackingStore::SWAP_LOC_POISON;
 
+
+        // manually free old metadata before reassigning
+        unpin_page_metadata(page);
+        cleanup_metadata.cancel();
 
         page = new_page;
         return {};
